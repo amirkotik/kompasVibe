@@ -12,7 +12,6 @@ authors = [
     { name = "Developer" }
 ]
 dependencies = [
-    "mcp>=1.0.0",
     "pydantic>=2.9.0",
 ]
 
