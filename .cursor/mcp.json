@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "kompas-3d": {
+      "command": "python3",
+      "args": ["/Users/kat/kompas-mcp/mcp_proxy.py", "--url", "http://10.211.55.9:8000"]
+    }
+  }
+}
