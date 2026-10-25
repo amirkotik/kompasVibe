@@ -11,7 +11,22 @@ import ast
 import math
 from typing import Any, Iterable, Sequence
 
-from .planner import get_thread
+from .planner import (
+    ближайшее_предпочтительное,
+    бобышка,
+    зазор,
+    зенковка,
+    минимальная_стенка,
+    номинал,
+    под_ключ,
+    под_резьбу,
+    потай,
+    притупление_кромки,
+    ребро,
+    резьба,
+    скругление_угла,
+    уклон,
+)
 from .schemas import Plan
 
 
@@ -448,31 +463,13 @@ def эвольвента(
     return pts
 
 
-def зазор(резьба: str | float | int) -> float:
-    """Проходной диаметр отверстия под метрический болт (ISO 273)."""
-    s = str(резьба).strip().lower().lstrip("mм")
-    return get_thread(float(s)).clearance_normal
-
-
-def под_резьбу(резьба: str | float | int) -> float:
-    """Диаметр сверла под нарезание метрической резьбы."""
-    s = str(резьба).strip().lower().lstrip("mм")
-    return get_thread(float(s)).tap_drill
-
-
-def зенковка(резьба: str | float | int) -> tuple[float, float]:
-    """Диаметр и глубина зенковки под головку винта с цилиндрической головкой."""
-    s = str(резьба).strip().lower().lstrip("mм")
-    th = get_thread(float(s))
-    return th.counterbore_d, th.counterbore_h
-
-
 # ── Безопасная AST-песочница для запуска параметрических скриптов ────────────
 
-_ALLOWED_IMPORTS = frozenset({"math", "cmath", "itertools", "functools", "statistics"})
+_ALLOWED_IMPORTS = frozenset({"math", "cmath", "itertools", "functools", "statistics", "random", "decimal", "fractions"})
 _FORBIDDEN_NAMES = frozenset({
     "eval", "exec", "compile", "open", "input", "__import__", "globals",
     "locals", "vars", "getattr", "setattr", "delattr", "breakpoint", "exit", "quit",
+    "help", "memoryview", "object",
 })
 
 
@@ -528,9 +525,20 @@ def compile_script_to_plan(source: str) -> Plan:
         "Part": Деталь,
         "точки_по_кругу": точки_по_кругу,
         "эвольвента": эвольвента,
+        "номинал": номинал,
+        "резьба": резьба,
         "зазор": зазор,
         "под_резьбу": под_резьбу,
         "зенковка": зенковка,
+        "потай": потай,
+        "под_ключ": под_ключ,
+        "ближайшее_предпочтительное": ближайшее_предпочтительное,
+        "минимальная_стенка": минимальная_стенка,
+        "скругление_угла": скругление_угла,
+        "притупление_кромки": притупление_кромки,
+        "бобышка": бобышка,
+        "ребро": ребро,
+        "уклон": уклон,
         "math": math,
         "__builtins__": allowed_builtins,
     }

@@ -29,7 +29,7 @@ if hasattr(sys.stderr, "reconfigure"):
 from .builder import compile_script_to_plan
 from .driver import KompasDriver
 from .executor import execute
-from .planner import plan_from_text
+from .planner import plan_from_text, расхождения_с_заданием
 from .schemas import Plan
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -113,9 +113,10 @@ def tool_kompas_new_part(name: str = "Деталь") -> str:
         return f"Ошибка при создании детали: {exc}"
 
 
-def tool_kompas_execute_plan(plan: dict[str, Any]) -> str:
+def tool_kompas_execute_plan(plan: dict[str, Any], task: str = "") -> str:
     try:
         validated_plan = Plan.model_validate(plan)
+        task_issues = расхождения_с_заданием(task or validated_plan.title, validated_plan.expect)
         driver = get_driver()
         outcome = execute(validated_plan, driver, measure=True, checkpoint=True)
 
@@ -126,13 +127,14 @@ def tool_kompas_execute_plan(plan: dict[str, Any]) -> str:
             mass_str = f"{m.mass_g:g} г" if m and m.mass_g else "—"
             bodies_str = f"{m.bodies}" if m and m.bodies is not None else "—"
             verdict_str = outcome.verdict.summary() if outcome.verdict else "—"
+            audit_str = f"\n• Вычитка задания: {'; '.join(task_issues)}" if task_issues else ""
             return (
                 f"План успешно выполнен ({outcome.applied} операций за {outcome.duration_ms} мс).\n"
                 f"• Габариты: {bbox_str}\n"
                 f"• Объём: {vol_str}\n"
                 f"• Масса: {mass_str}\n"
                 f"• Число тел: {bodies_str}\n"
-                f"• Приёмка: {verdict_str}"
+                f"• Приёмка: {verdict_str}{audit_str}"
             )
         else:
             return f"Сбой на операции {outcome.failed_op}: {outcome.error}. Модель откатана к контрольной точке."
@@ -140,9 +142,10 @@ def tool_kompas_execute_plan(plan: dict[str, Any]) -> str:
         return f"Ошибка валидации или исполнения плана: {exc}"
 
 
-def tool_kompas_run_script(script: str) -> str:
+def tool_kompas_run_script(script: str, task: str = "") -> str:
     try:
         plan = compile_script_to_plan(script)
+        task_issues = расхождения_с_заданием(task or plan.title, plan.expect)
         driver = get_driver()
         outcome = execute(plan, driver, measure=True, checkpoint=True)
         if outcome.status == "ok":
@@ -151,12 +154,13 @@ def tool_kompas_run_script(script: str) -> str:
             vol_str = f"{m.volume_mm3:g} мм³" if m and m.volume_mm3 else "—"
             mass_str = f"{m.mass_g:g} г" if m and m.mass_g else "—"
             verdict_str = outcome.verdict.summary() if outcome.verdict else "—"
+            audit_str = f"\n• Вычитка задания: {'; '.join(task_issues)}" if task_issues else ""
             return (
                 f"Скрипт выполнен: «{plan.title}» ({outcome.applied} операций за {outcome.duration_ms} мс).\n"
                 f"• Габариты: {bbox_str}\n"
                 f"• Объём: {vol_str}\n"
                 f"• Масса: {mass_str}\n"
-                f"• Приёмка: {verdict_str}"
+                f"• Приёмка: {verdict_str}{audit_str}"
             )
         return f"Сбой на операции {outcome.failed_op}: {outcome.error}. Модель откатана."
     except Exception as exc:
@@ -173,11 +177,13 @@ def tool_kompas_build_from_text(description: str) -> str:
             bbox_str = f"{m.bbox}" if m and m.bbox else "—"
             vol_str = f"{m.volume_mm3:g} мм³" if m and m.volume_mm3 else "—"
             mass_str = f"{m.mass_g:g} г" if m and m.mass_g else "—"
+            verdict_str = outcome.verdict.summary() if outcome.verdict else "—"
             return (
                 f"Построено по описанию: «{plan.title}» ({outcome.applied} операций за {outcome.duration_ms} мс).\n"
                 f"• Габариты: {bbox_str}\n"
                 f"• Объём: {vol_str}\n"
-                f"• Масса: {mass_str}"
+                f"• Масса: {mass_str}\n"
+                f"• Приёмка: {verdict_str}"
             )
         return f"Сбой на операции {outcome.failed_op}: {outcome.error}"
     except Exception as exc:
@@ -310,7 +316,8 @@ TOOLS_SCHEMA = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "plan": {"type": "object", "description": "Объект Plan с массивом ops"}
+                "plan": {"type": "object", "description": "Объект Plan с массивом ops и заявкой expect"},
+                "task": {"type": "string", "default": "", "description": "Исходный текст задания для независимой сверки габаритов"},
             },
             "required": ["plan"],
         },
@@ -323,8 +330,13 @@ TOOLS_SCHEMA = [
             "properties": {
                 "script": {
                     "type": "string",
-                    "description": "Python-код, создающий объект `деталь = Деталь('Название')`",
-                }
+                    "description": "Python-код, создающий объект `деталь = Деталь('Название')` и вызывающий `деталь.ждём(...)`",
+                },
+                "task": {
+                    "type": "string",
+                    "default": "",
+                    "description": "Исходный текст задания для независимой сверки габаритов",
+                },
             },
             "required": ["script"],
         },
