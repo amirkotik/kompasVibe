@@ -1,0 +1,78 @@
+"""Транзакционный исполнитель планов построения в КОМПАС-3D."""
+
+from __future__ import annotations
+
+import time
+from .driver import KompasDriver, DriverError
+from .schemas import Plan, Outcome
+
+_OP_METHODS = {
+    "document.new": "document_new",
+    "document.save": "document_save",
+    "document.rebuild": "document_rebuild",
+    "sketch.create": "sketch_create",
+    "sketch.rectangle": "sketch_rectangle",
+    "sketch.circle": "sketch_circle",
+    "sketch.polygon": "sketch_polygon",
+    "sketch.slot": "sketch_slot",
+    "feature.extrude": "feature_extrude",
+    "feature.revolve": "feature_revolve",
+    "feature.hole": "feature_hole",
+    "feature.pattern.circular": "feature_pattern_circular",
+}
+
+_SKIP_FIELDS = {"op", "id"}
+
+
+def _get_kwargs(op) -> dict:
+    return {k: v for k, v in op.__dict__.items() if k not in _SKIP_FIELDS}
+
+
+def execute(plan: Plan, driver: KompasDriver, *, measure: bool = True, checkpoint: bool = True) -> Outcome:
+    """Применить пакет операций к открытому КОМПАС-3D с контролем ошибок и откатом."""
+    started = time.monotonic()
+    out = Outcome()
+
+    token = driver.checkpoint() if checkpoint else ""
+
+    for op in plan.ops:
+        method_name = _OP_METHODS.get(op.op)
+        if not method_name or not hasattr(driver, method_name):
+            out.status = "failed"
+            out.error = f"Операция {op.op} пока не поддерживается текущей версией драйвера"
+            out.failed_op = op.id
+            break
+
+        method = getattr(driver, method_name)
+        try:
+            method(op.id, **_get_kwargs(op))
+        except DriverError as exc:
+            out.status = "failed"
+            out.error = str(exc)
+            out.failed_op = exc.op_id or op.id
+            break
+        except Exception as exc:
+            out.status = "failed"
+            out.error = f"{type(exc).__name__}: {exc}"
+            out.failed_op = op.id
+            break
+
+        out.applied += 1
+
+    if out.status == "failed":
+        if checkpoint and token:
+            driver.restore(token)
+        out.duration_ms = int((time.monotonic() - started) * 1000)
+        return out
+
+    if measure:
+        try:
+            out.measurements = driver.measure()
+        except Exception as exc:
+            out.status = "failed"
+            out.error = f"Не удалось измерить результат: {exc}"
+            out.duration_ms = int((time.monotonic() - started) * 1000)
+            return out
+
+    out.duration_ms = int((time.monotonic() - started) * 1000)
+    return out
