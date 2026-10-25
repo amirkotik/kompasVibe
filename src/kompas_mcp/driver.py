@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Sequence
@@ -31,6 +32,7 @@ def CastTo(obj: Any, interface: str) -> Any:
 #: Константы API7 (из таблицы соответствия obj3dtype SDK КОМПАС-3D)
 K = {
     "doc_part": 4,           # ksDocumentPart
+    "doc_assembly": 5,       # ksDocumentAssembly
     "plane_XOY": 1,          # o3d_planeXOY
     "plane_XOZ": 2,          # o3d_planeXOZ
     "plane_YOZ": 3,          # o3d_planeYOZ
@@ -267,12 +269,109 @@ class KompasDriver:
     def document_save(self, op_id: str, filename: str) -> str:
         if self._doc is None:
             raise DriverError("Нет открытого документа для сохранения", op_id)
-        path = self.workdir / (Path(filename).stem + ".m3d")
+        is_assembly = getattr(self._doc, "DocumentType", K["doc_part"]) == K["doc_assembly"]
+        ext = ".a3d" if is_assembly else ".m3d"
+        path = (self.workdir / (Path(filename).stem + ext)).resolve()
         try:
-            self._doc.SaveAs(str(path))
+            self._doc.SaveAs(os.path.normpath(str(path)))
         except Exception as exc:
             raise DriverError(f"Сохранение не удалось: {exc}", op_id) from exc
         return str(path)
+
+    # ── Управление 3D-сборкой (.a3d) ─────────────────────────────────────────
+
+    def assembly_new(self, op_id: str, name: str = "Сборка") -> None:
+        app = self.connect()
+        try:
+            doc = app.Documents.Add(K["doc_assembly"], self.visible)
+            try:
+                doc = CastTo(doc, "IKompasDocument3D")
+            except Exception:
+                pass
+            part = doc.TopPart
+            part.Name = name
+            part.Update()
+        except Exception as exc:
+            raise DriverError(f"Не удалось создать документ сборки: {exc}", op_id) from exc
+
+        self._doc, self._part = doc, part
+        self._sketches.clear()
+        self._features.clear()
+        self._sketch_plane_offset.clear()
+        self._extrude_sketch.clear()
+        self._sketch_probe.clear()
+        self._supports.clear()
+
+    @staticmethod
+    def _rot_vec(
+        vx: float, vy: float, vz: float, rx_deg: float, ry_deg: float, rz_deg: float
+    ) -> tuple[float, float, float]:
+        """Повернуть 3D-вектор по правилу правой руки вокруг осей X (rx), Y (ry), Z (rz) в градусах."""
+        rx = math.radians(rx_deg)
+        ry = math.radians(ry_deg)
+        rz = math.radians(rz_deg)
+        if rx:
+            cx, sx = math.cos(rx), math.sin(rx)
+            vy, vz = vy * cx - vz * sx, vy * sx + vz * cx
+        if ry:
+            cy, sy = math.cos(ry), math.sin(ry)
+            vx, vz = vx * cy + vz * sy, -vx * sy + vz * cy
+        if rz:
+            cz, sz = math.cos(rz), math.sin(rz)
+            vx, vy = vx * cz - vy * sz, vx * sz + vy * cz
+        return vx, vy, vz
+
+    def assembly_add_part(
+        self,
+        op_id: str,
+        *,
+        file: str,
+        x: float = 0.0,
+        y: float = 0.0,
+        z: float = 0.0,
+        rx: float = 0.0,
+        ry: float = 0.0,
+        rz: float = 0.0,
+        fixed: bool = False,
+        external: bool = True,
+    ) -> None:
+        top = self._require_part(op_id)
+        raw_path = Path(file)
+        if not raw_path.suffix:
+            raw_path = raw_path.with_suffix(".m3d")
+        full_path = raw_path if raw_path.is_absolute() else (self.workdir / raw_path)
+        full_path = full_path.resolve()
+        if not full_path.exists():
+            raise DriverError(f"Файл компонента не найден: {full_path}", op_id)
+
+        win_path = os.path.normpath(str(full_path))
+        try:
+            comp = top.Parts.AddFromFile(win_path, bool(external), True)
+            if comp is None:
+                raise DriverError(f"AddFromFile вернул None для {win_path}", op_id)
+            comp = self._cast(comp, "IPart7", op_id)
+            pl3d = self._cast(comp.Placement, "IPlacement3D", op_id)
+
+            r0 = self._rot_vec(1.0, 0.0, 0.0, rx, ry, rz)
+            r1 = self._rot_vec(0.0, 1.0, 0.0, rx, ry, rz)
+            r2 = self._rot_vec(0.0, 0.0, 1.0, rx, ry, rz)
+            mat = [
+                r0[0], r0[1], r0[2], 0.0,
+                r1[0], r1[1], r1[2], 0.0,
+                r2[0], r2[1], r2[2], 0.0,
+                float(x), float(y), float(z), 1.0,
+            ]
+            pl3d.InitByMatrix3D(mat)
+            comp.Fixed = False
+            comp.UpdatePlacement(True)
+            if fixed:
+                comp.Fixed = True
+            comp.Update()
+            top.RebuildModel(True)
+        except DriverError:
+            raise
+        except Exception as exc:
+            raise DriverError(f"Не удалось вставить компонент {file!r} в сборку: {exc}", op_id) from exc
 
     # ── Эскизы и 2D-контуры ──────────────────────────────────────────────────
 
@@ -1114,11 +1213,17 @@ class KompasDriver:
             return Measurements(bodies=0, source="kompas-api7")
 
         mp = self._mass_props()
-        mass = self._prop(mp, "CalculateMass") if mp else None
+        mass = (self._prop(mp, "CalculateMass") or self._prop(mp, "Mass")) if mp else None
         density = self._prop(mp, "Density") if mp else None
         area = self._prop(mp, "Area") if mp else None
+        raw_vol = self._prop(mp, "Volume") if mp else None
 
-        volume = (mass / density * CM3_TO_MM3) if (mass and density) else None
+        if mass and density:
+            volume = mass / density * CM3_TO_MM3
+        elif raw_vol is not None and raw_vol > 0:
+            volume = raw_vol * CM3_TO_MM3
+        else:
+            volume = None
 
         inertia = None
         if mp is not None:
@@ -1126,16 +1231,34 @@ class KompasDriver:
             if all(v is not None for v in principal):
                 inertia = tuple(sorted(round(float(v), 3) for v in principal))  # type: ignore[assignment]
 
+        is_assembly = getattr(self._doc, "DocumentType", K["doc_part"]) == K["doc_assembly"]
+        parts_count = None
+        if is_assembly:
+            try:
+                parts_count = int(self._part.Parts.Count)
+            except Exception:
+                parts_count = None
+
         return Measurements(
             bbox=self._bbox(),
             volume_mm3=volume,
             area_mm2=area,
             mass_g=mass if mass is not None else self._prop(self._part, "Mass"),
-            bodies=self._body_count(),
+            bodies=parts_count if is_assembly and parts_count is not None else self._body_count(),
+            parts=parts_count,
             broken_operations=self._broken_ops(),
             inertia=inertia,
             source=f"kompas-api7 {self.cad_version}".strip(),
         )
+
+    def close_current(self) -> None:
+        if self._doc is not None:
+            try:
+                self._doc.Close(0)
+            except Exception:
+                pass
+            self._doc = None
+            self._part = None
 
     # ── Контрольные точки (Checkpoints) ──────────────────────────────────────
 

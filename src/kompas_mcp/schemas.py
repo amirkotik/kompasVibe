@@ -40,6 +40,7 @@ class Measurements(BaseModel):
     area_mm2: float | None = Field(default=None, ge=0)
     mass_g: float | None = Field(default=None, ge=0)
     bodies: int | None = Field(default=None, ge=0)
+    parts: int | None = Field(default=None, ge=0, description="Число компонентов в сборке.")
     faces: int | None = Field(default=None, ge=0)
     edges: int | None = Field(default=None, ge=0)
     solid: bool | None = Field(default=None, description="Тело замкнуто и пригодно.")
@@ -117,9 +118,10 @@ def check_integrity(measurements: Measurements | None, expected_bodies: int | No
     devs: list[Deviation] = []
     if measurements is None:
         return [Deviation(what="целостность", expected=1, measured=None)]
-    if measurements.bodies is not None and measurements.bodies == 0:
+    is_assembly = measurements.parts is not None and measurements.parts > 0
+    if measurements.bodies is not None and measurements.bodies == 0 and not is_assembly:
         devs.append(Deviation(what="тел построено", expected=1, measured=0))
-    elif measurements.bodies is not None and measurements.bodies > 1 and expected_bodies is None:
+    elif measurements.bodies is not None and measurements.bodies > 1 and expected_bodies is None and not is_assembly:
         devs.append(
             Deviation(
                 what=f"деталь распалась на {measurements.bodies} тел",
@@ -210,6 +212,24 @@ class DocumentSave(_Op):
 
 class DocumentRebuild(_Op):
     op: Literal["document.rebuild"] = "document.rebuild"
+
+
+class AssemblyNew(_Op):
+    op: Literal["assembly.new"] = "assembly.new"
+    name: str = Field(default="Сборка", max_length=120)
+
+
+class AssemblyAddPart(_Op):
+    op: Literal["assembly.add_part"] = "assembly.add_part"
+    file: str = Field(min_length=1, max_length=260)
+    x: float = 0.0
+    y: float = 0.0
+    z: float = 0.0
+    rx: float = 0.0
+    ry: float = 0.0
+    rz: float = 0.0
+    fixed: bool = False
+    external: bool = True
 
 
 class SketchCreate(_Op):
@@ -387,6 +407,7 @@ class Draft(_Op):
 Operation = Annotated[
     Union[
         DocumentNew, DocumentSave, DocumentRebuild,
+        AssemblyNew, AssemblyAddPart,
         SketchCreate, SketchRectangle, SketchCircle, SketchPolygon,
         SketchArc, SketchEllipse, SketchSlot, SketchRoundedRect,
         Extrude, Revolve, Fillet, Chamfer, Hole,

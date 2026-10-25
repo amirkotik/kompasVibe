@@ -30,6 +30,9 @@ from .planner import (
 from .schemas import Plan
 
 
+_ACTIVE_REGISTRY: list[Any] | None = None
+
+
 class Деталь:
     """Строящийся план 3D-детали. Каждый вызов добавляет операцию и возвращает её id."""
 
@@ -40,6 +43,9 @@ class Деталь:
         ]
         self._счёт = 0
         self._ждём: dict[str, Any] = {}
+        self._файл: str | None = None
+        if _ACTIVE_REGISTRY is not None:
+            _ACTIVE_REGISTRY.append(self)
 
     def _ид(self, префикс: str) -> str:
         self._счёт += 1
@@ -373,6 +379,16 @@ class Деталь:
     def перестроить(self) -> str:
         return self._добавить({"id": self._ид("rb"), "op": "document.rebuild"})
 
+    def сохранить(self, имя_файла: str) -> str:
+        self._файл = str(имя_файла)
+        return self._добавить(
+            {
+                "id": self._ид("save"),
+                "op": "document.save",
+                "filename": self._файл,
+            }
+        )
+
     def ждём(
         self,
         габарит: Sequence[float] | None = None,
@@ -391,6 +407,109 @@ class Деталь:
         internal = tuple(float(v) for v in внутри)
         if internal:
             exp["internal_mm"] = internal
+        self._ждём = exp
+
+    def план(self) -> dict[str, Any]:
+        return {
+            "plan_version": "1.0",
+            "title": self.название[:200],
+            "ops": self._операции,
+            "expect": self._ждём or None,
+        }
+
+
+class Сборка:
+    """Строящийся план 3D-сборки (.a3d) из деталей (.m3d)."""
+
+    def __init__(self, название: str = "Сборка") -> None:
+        self.название = название
+        self._операции: list[dict[str, Any]] = [
+            {"id": "asm_doc", "op": "assembly.new", "name": название[:120]}
+        ]
+        self._счёт = 0
+        self._ждём: dict[str, Any] = {}
+        self._файл: str | None = None
+        if _ACTIVE_REGISTRY is not None:
+            _ACTIVE_REGISTRY.append(self)
+
+    def _ид(self, префикс: str) -> str:
+        self._счёт += 1
+        return f"{префикс}{self._счёт}"
+
+    def _добавить(self, операция: dict[str, Any]) -> str:
+        self._операции.append(операция)
+        return операция["id"]
+
+    def вставить(
+        self,
+        деталь_или_файл: str | Деталь,
+        x: float = 0.0,
+        y: float = 0.0,
+        z: float = 0.0,
+        rx: float = 0.0,
+        ry: float = 0.0,
+        rz: float = 0.0,
+        зафиксировать: bool = False,
+        внешняя: bool = True,
+    ) -> str:
+        if isinstance(деталь_или_файл, Деталь):
+            if not деталь_или_файл._файл:
+                safe_name = "".join(
+                    ch if ch.isalnum() or ch in ("_", "-") else "_"
+                    for ch in деталь_или_файл.название
+                ).strip("_") or "part"
+                деталь_или_файл.сохранить(f"{safe_name}_{self._счёт + 1}.m3d")
+            filename = деталь_или_файл._файл or "part.m3d"
+        else:
+            filename = str(деталь_или_файл)
+
+        return self._добавить(
+            {
+                "id": self._ид("comp"),
+                "op": "assembly.add_part",
+                "file": filename,
+                "x": float(x),
+                "y": float(y),
+                "z": float(z),
+                "rx": float(rx),
+                "ry": float(ry),
+                "rz": float(rz),
+                "fixed": bool(зафиксировать),
+                "external": bool(внешняя),
+            }
+        )
+
+    add_part = вставить
+
+    def перестроить(self) -> str:
+        return self._добавить({"id": self._ид("rb"), "op": "document.rebuild"})
+
+    def сохранить(self, имя_файла: str) -> str:
+        self._файл = str(имя_файла)
+        return self._добавить(
+            {
+                "id": self._ид("save"),
+                "op": "document.save",
+                "filename": self._файл,
+            }
+        )
+
+    def ждём(
+        self,
+        габарит: Sequence[float] | None = None,
+        объём: float | None = None,
+        деталей: int | None = None,
+        тел: int | None = None,
+        допуск: float = 0.01,
+    ) -> None:
+        exp: dict[str, Any] = {"tol_rel": float(допуск)}
+        if габарит is not None:
+            exp["size_mm"] = tuple(float(v) for v in габарит)
+        if объём is not None:
+            exp["volume_mm3"] = float(объём)
+        count = деталей if деталей is not None else тел
+        if count is not None:
+            exp["bodies"] = int(count)
         self._ждём = exp
 
     def план(self) -> dict[str, Any]:
@@ -494,8 +613,9 @@ def validate_script_ast(source: str) -> None:
             raise ValueError(f"Использование {node.id} в скрипте запрещено")
 
 
-def compile_script_to_plan(source: str) -> Plan:
-    """Проверить и исполнить параметрический скрипт сборки детали, вернув объект Plan."""
+def compile_script_to_plans(source: str) -> list[Plan]:
+    """Проверить и исполнить параметрический скрипт, вернув список планов (деталей и/или сборок)."""
+    global _ACTIVE_REGISTRY
     validate_script_ast(source)
 
     real_import = __import__
@@ -523,6 +643,8 @@ def compile_script_to_plan(source: str) -> Plan:
     namespace: dict[str, Any] = {
         "Деталь": Деталь,
         "Part": Деталь,
+        "Сборка": Сборка,
+        "Assembly": Сборка,
         "точки_по_кругу": точки_по_кругу,
         "эвольвента": эвольвента,
         "номинал": номинал,
@@ -543,12 +665,35 @@ def compile_script_to_plan(source: str) -> Plan:
         "__builtins__": allowed_builtins,
     }
 
-    exec(compile(source, "<builder_script>", "exec"), namespace)
+    registry: list[Деталь | Сборка] = []
+    _ACTIVE_REGISTRY = registry
+    try:
+        exec(compile(source, "<builder_script>", "exec"), namespace)
+    finally:
+        _ACTIVE_REGISTRY = None
 
-    part_obj = namespace.get("деталь") or namespace.get("part")
-    if not isinstance(part_obj, Деталь):
-        part_obj = next((v for v in namespace.values() if isinstance(v, Деталь)), None)
-    if part_obj is None:
-        raise ValueError("Скрипт не создал экземпляр класса Деталь (например: деталь = Деталь('Шестерня'))")
+    active_objs = [obj for obj in registry if len(obj._операции) > 1]
+    if not active_objs:
+        fallback = (
+            namespace.get("сборка")
+            or namespace.get("assembly")
+            or namespace.get("деталь")
+            or namespace.get("part")
+            or next((v for v in namespace.values() if isinstance(v, (Деталь, Сборка))), None)
+        )
+        if fallback is not None:
+            active_objs = [fallback]
 
-    return Plan.model_validate(part_obj.план())
+    if not active_objs:
+        raise ValueError(
+            "Скрипт не создал экземпляр класса Деталь или Сборка "
+            "(например: деталь = Деталь('Шестерня') или сборка = Сборка('Узел'))"
+        )
+
+    return [Plan.model_validate(obj.план()) for obj in active_objs]
+
+
+def compile_script_to_plan(source: str) -> Plan:
+    """Проверить и исполнить параметрический скрипт, вернув итоговый объект Plan."""
+    plans = compile_script_to_plans(source)
+    return plans[-1]

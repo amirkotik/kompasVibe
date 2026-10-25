@@ -10,6 +10,8 @@ _OP_METHODS = {
     "document.new": "document_new",
     "document.save": "document_save",
     "document.rebuild": "document_rebuild",
+    "assembly.new": "assembly_new",
+    "assembly.add_part": "assembly_add_part",
     "sketch.create": "sketch_create",
     "sketch.rectangle": "sketch_rectangle",
     "sketch.circle": "sketch_circle",
@@ -43,7 +45,8 @@ def execute(plan: Plan, driver: KompasDriver, *, measure: bool = True, checkpoin
     started = time.monotonic()
     out = Outcome()
 
-    token = driver.checkpoint() if checkpoint else ""
+    starts_new_doc = bool(plan.ops) and plan.ops[0].op in ("document.new", "assembly.new")
+    token = driver.checkpoint() if (checkpoint and not starts_new_doc) else ""
 
     for op in plan.ops:
         method_name = _OP_METHODS.get(op.op)
@@ -70,7 +73,9 @@ def execute(plan: Plan, driver: KompasDriver, *, measure: bool = True, checkpoin
         out.applied += 1
 
     if out.status == "failed":
-        if checkpoint and token:
+        if starts_new_doc and out.applied > 0:
+            driver.close_current()
+        elif checkpoint and token:
             driver.restore(token)
         out.duration_ms = int((time.monotonic() - started) * 1000)
         return out

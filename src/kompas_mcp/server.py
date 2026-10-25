@@ -26,7 +26,7 @@ if hasattr(sys.stdout, "reconfigure"):
 if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
-from .builder import compile_script_to_plan
+from .builder import compile_script_to_plan, compile_script_to_plans
 from .driver import KompasDriver
 from .executor import execute
 from .planner import plan_from_text, расхождения_с_заданием
@@ -144,8 +144,66 @@ def tool_kompas_execute_plan(plan: dict[str, Any], task: str = "") -> str:
 
 def tool_kompas_run_script(script: str, task: str = "") -> str:
     try:
-        plan = compile_script_to_plan(script)
-        task_issues = расхождения_с_заданием(task or plan.title, plan.expect)
+        plans = compile_script_to_plans(script)
+        driver = get_driver()
+        reports: list[str] = []
+
+        for idx, plan in enumerate(plans):
+            is_last = idx == len(plans) - 1
+            task_issues = расхождения_с_заданием((task if is_last else "") or plan.title, plan.expect)
+            outcome = execute(plan, driver, measure=True, checkpoint=True)
+            if outcome.status != "ok":
+                return f"Сбой в «{plan.title}» на операции {outcome.failed_op}: {outcome.error}. Модель откатана."
+
+            m = outcome.measurements
+            bbox_str = f"{m.bbox}" if m and m.bbox else "—"
+            vol_str = f"{m.volume_mm3:g} мм³" if m and m.volume_mm3 else "—"
+            mass_str = f"{m.mass_g:g} г" if m and m.mass_g else "—"
+            verdict_str = outcome.verdict.summary() if outcome.verdict else "—"
+            parts_str = f"\n• Компонентов в сборке: {m.parts}" if (m and m.parts is not None) else ""
+            audit_str = f"\n• Вычитка задания: {'; '.join(task_issues)}" if task_issues else ""
+            reports.append(
+                f"Скрипт выполнен: «{plan.title}» ({outcome.applied} операций за {outcome.duration_ms} мс).\n"
+                f"• Габариты: {bbox_str}\n"
+                f"• Объём: {vol_str}\n"
+                f"• Масса: {mass_str}{parts_str}\n"
+                f"• Приёмка: {verdict_str}{audit_str}"
+            )
+
+        return "\n\n".join(reports)
+    except Exception as exc:
+        return f"Ошибка в скрипте: {exc}"
+
+
+def tool_kompas_build_assembly(
+    name: str = "Сборка",
+    parts: list[dict[str, Any]] | None = None,
+    filename: str = "",
+) -> str:
+    try:
+        if not parts:
+            return "Ошибка: список компонентов 'parts' пуст."
+        ops: list[dict[str, Any]] = [{"id": "asm_doc", "op": "assembly.new", "name": name[:120]}]
+        for i, item in enumerate(parts, start=1):
+            ops.append(
+                {
+                    "id": f"comp_{i}",
+                    "op": "assembly.add_part",
+                    "file": str(item["file"]),
+                    "x": float(item.get("x", 0.0)),
+                    "y": float(item.get("y", 0.0)),
+                    "z": float(item.get("z", 0.0)),
+                    "rx": float(item.get("rx", 0.0)),
+                    "ry": float(item.get("ry", 0.0)),
+                    "rz": float(item.get("rz", 0.0)),
+                    "fixed": bool(item.get("fixed", i == 1)),
+                    "external": bool(item.get("external", True)),
+                }
+            )
+        if filename:
+            ops.append({"id": "asm_save", "op": "document.save", "filename": str(filename)})
+
+        plan = Plan.model_validate({"plan_version": "1.0", "title": name[:200], "ops": ops})
         driver = get_driver()
         outcome = execute(plan, driver, measure=True, checkpoint=True)
         if outcome.status == "ok":
@@ -153,18 +211,16 @@ def tool_kompas_run_script(script: str, task: str = "") -> str:
             bbox_str = f"{m.bbox}" if m and m.bbox else "—"
             vol_str = f"{m.volume_mm3:g} мм³" if m and m.volume_mm3 else "—"
             mass_str = f"{m.mass_g:g} г" if m and m.mass_g else "—"
-            verdict_str = outcome.verdict.summary() if outcome.verdict else "—"
-            audit_str = f"\n• Вычитка задания: {'; '.join(task_issues)}" if task_issues else ""
+            parts_cnt = m.parts if (m and m.parts is not None) else len(parts)
             return (
-                f"Скрипт выполнен: «{plan.title}» ({outcome.applied} операций за {outcome.duration_ms} мс).\n"
-                f"• Габариты: {bbox_str}\n"
-                f"• Объём: {vol_str}\n"
-                f"• Масса: {mass_str}\n"
-                f"• Приёмка: {verdict_str}{audit_str}"
+                f"Сборка «{name}» успешно создана ({parts_cnt} комп., {outcome.duration_ms} мс).\n"
+                f"• Габариты сборки: {bbox_str}\n"
+                f"• Суммарный объём: {vol_str}\n"
+                f"• Суммарная масса: {mass_str}"
             )
-        return f"Сбой на операции {outcome.failed_op}: {outcome.error}. Модель откатана."
+        return f"Сбой при создании сборки на операции {outcome.failed_op}: {outcome.error}"
     except Exception as exc:
-        return f"Ошибка в скрипте: {exc}"
+        return f"Ошибка создания сборки: {exc}"
 
 
 def tool_kompas_build_from_text(description: str) -> str:
@@ -303,11 +359,41 @@ TOOLS_SCHEMA = [
     },
     {
         "name": "kompas_save",
-        "description": "Сохранить текущую деталь в файл .m3d.",
+        "description": "Сохранить текущую деталь в файл .m3d или текущую 3D-сборку в файл .a3d.",
         "inputSchema": {
             "type": "object",
-            "properties": {"filename": {"type": "string", "default": "part.m3d", "description": "Имя файла"}},
+            "properties": {"filename": {"type": "string", "default": "part.m3d", "description": "Имя файла (.m3d или .a3d)"}},
             "required": [],
+        },
+    },
+    {
+        "name": "kompas_build_assembly",
+        "description": "Создать 3D-сборку (.a3d) в КОМПАС-3D из сохранённых деталей (.m3d) с размещением каждой детали в координатах (x, y, z) и поворотом (rx, ry, rz в градусах вокруг осей X, Y, Z).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "default": "Сборка", "description": "Название сборки"},
+                "parts": {
+                    "type": "array",
+                    "description": "Список компонентов: [{'file': 'base.m3d', 'x': 0, 'y': 0, 'z': 0, 'rx': 0, 'ry': 0, 'rz': 0, 'fixed': true}, ...]",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "file": {"type": "string", "description": "Имя файла детали (.m3d)"},
+                            "x": {"type": "number", "default": 0.0},
+                            "y": {"type": "number", "default": 0.0},
+                            "z": {"type": "number", "default": 0.0},
+                            "rx": {"type": "number", "default": 0.0, "description": "Поворот вокруг оси X, град"},
+                            "ry": {"type": "number", "default": 0.0, "description": "Поворот вокруг оси Y, град"},
+                            "rz": {"type": "number", "default": 0.0, "description": "Поворот вокруг оси Z, град"},
+                            "fixed": {"type": "boolean", "default": False},
+                        },
+                        "required": ["file"],
+                    },
+                },
+                "filename": {"type": "string", "default": "", "description": "Необязательное имя файла для сохранения сборки (.a3d)"},
+            },
+            "required": ["parts"],
         },
     },
     {
@@ -324,13 +410,13 @@ TOOLS_SCHEMA = [
     },
     {
         "name": "kompas_run_script",
-        "description": "Выполнить параметрический Python-скрипт на базе класса Деталь (поддерживает эвольвентные шестерни эвольвента(), точки_по_кругу(), зазор(), под_резьбу(), зенковка(), фаски, скругления, массивы).",
+        "description": "Выполнить параметрический Python-скрипт на базе классов Деталь и Сборка (поддерживает построение как одиночных деталей, так и мультидетальных 3D-сборок .a3d, эвольвента(), точки_по_кругу(), зазор(), под_резьбу(), зенковка(), фаски, скругления, массивы).",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "script": {
                     "type": "string",
-                    "description": "Python-код, создающий объект `деталь = Деталь('Название')` и вызывающий `деталь.ждём(...)`",
+                    "description": "Python-код, создающий объекты `Деталь('Название')` и/или `Сборка('Название')`",
                 },
                 "task": {
                     "type": "string",
@@ -384,6 +470,8 @@ def _dispatch_tool_impl(name: str, arguments: dict[str, Any]) -> str:
             return tool_kompas_new_part(**arguments)
         elif name == "kompas_execute_plan":
             return tool_kompas_execute_plan(**arguments)
+        elif name == "kompas_build_assembly":
+            return tool_kompas_build_assembly(**arguments)
         elif name == "kompas_run_script":
             return tool_kompas_run_script(**arguments)
         elif name == "kompas_build_from_text":
