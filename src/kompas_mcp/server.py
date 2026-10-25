@@ -3,11 +3,13 @@
 Реализует спецификацию MCP (JSON-RPC 2.0) на стандартной библиотеке Python
 (с поддержкой как stdio, так и SSE/HTTP по сети). Не требует внешних C-зависимостей
 (cryptography, pyjwt и др.), что гарантирует работу на любой версии Python (включая 3.14 ARM64).
+Все вызовы COM API изолированы в выделенном потоке STA (Single-Threaded Apartment).
 """
 
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import http.server
 import json
 import logging
@@ -19,8 +21,15 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
+from .builder import compile_script_to_plan
 from .driver import KompasDriver
 from .executor import execute
+from .planner import plan_from_text
 from .schemas import Plan
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -38,7 +47,53 @@ def get_driver() -> KompasDriver:
     return _driver
 
 
+# ── Выделенный рабочий поток COM (STA) ────────────────────────────────────────
+
+
+class COMWorker(threading.Thread):
+    """Выделенный поток для исполнения всех вызовов COM API КОМПАС-3D.
+
+    Защищает от RPC_E_DISCONNECTED и нарушений потокового апартамента Windows COM,
+    когда запросы поступают из пула потоков ThreadingHTTPServer.
+    """
+
+    def __init__(self):
+        super().__init__(name="KOMPAS-COM-Worker", daemon=True)
+        self.tasks: queue.Queue = queue.Queue()
+
+    def run(self):
+        try:
+            import pythoncom
+            pythoncom.CoInitialize()
+        except Exception:
+            pass
+        while True:
+            fn, args, kwargs, fut = self.tasks.get()
+            try:
+                res = fn(*args, **kwargs)
+                fut.set_result(res)
+            except Exception as exc:
+                fut.set_exception(exc)
+
+    def call(self, fn, *args, **kwargs):
+        fut = concurrent.futures.Future()
+        self.tasks.put((fn, args, kwargs, fut))
+        return fut.result(timeout=180)
+
+
+_com_worker: COMWorker | None = None
+
+
+def get_com_worker() -> COMWorker:
+    global _com_worker
+    if _com_worker is None:
+        _com_worker = COMWorker()
+        _com_worker.start()
+    return _com_worker
+
+
 # ── Реализация инструментов ──────────────────────────────────────────────────
+
 
 def tool_kompas_status() -> str:
     try:
@@ -69,16 +124,64 @@ def tool_kompas_execute_plan(plan: dict[str, Any]) -> str:
             bbox_str = f"{m.bbox}" if m and m.bbox else "—"
             vol_str = f"{m.volume_mm3:g} мм³" if m and m.volume_mm3 else "—"
             mass_str = f"{m.mass_g:g} г" if m and m.mass_g else "—"
+            bodies_str = f"{m.bodies}" if m and m.bodies is not None else "—"
+            verdict_str = outcome.verdict.summary() if outcome.verdict else "—"
             return (
                 f"План успешно выполнен ({outcome.applied} операций за {outcome.duration_ms} мс).\n"
                 f"• Габариты: {bbox_str}\n"
                 f"• Объём: {vol_str}\n"
-                f"• Масса: {mass_str}"
+                f"• Масса: {mass_str}\n"
+                f"• Число тел: {bodies_str}\n"
+                f"• Приёмка: {verdict_str}"
             )
         else:
             return f"Сбой на операции {outcome.failed_op}: {outcome.error}. Модель откатана к контрольной точке."
     except Exception as exc:
         return f"Ошибка валидации или исполнения плана: {exc}"
+
+
+def tool_kompas_run_script(script: str) -> str:
+    try:
+        plan = compile_script_to_plan(script)
+        driver = get_driver()
+        outcome = execute(plan, driver, measure=True, checkpoint=True)
+        if outcome.status == "ok":
+            m = outcome.measurements
+            bbox_str = f"{m.bbox}" if m and m.bbox else "—"
+            vol_str = f"{m.volume_mm3:g} мм³" if m and m.volume_mm3 else "—"
+            mass_str = f"{m.mass_g:g} г" if m and m.mass_g else "—"
+            verdict_str = outcome.verdict.summary() if outcome.verdict else "—"
+            return (
+                f"Скрипт выполнен: «{plan.title}» ({outcome.applied} операций за {outcome.duration_ms} мс).\n"
+                f"• Габариты: {bbox_str}\n"
+                f"• Объём: {vol_str}\n"
+                f"• Масса: {mass_str}\n"
+                f"• Приёмка: {verdict_str}"
+            )
+        return f"Сбой на операции {outcome.failed_op}: {outcome.error}. Модель откатана."
+    except Exception as exc:
+        return f"Ошибка в скрипте: {exc}"
+
+
+def tool_kompas_build_from_text(description: str) -> str:
+    try:
+        plan = plan_from_text(description)
+        driver = get_driver()
+        outcome = execute(plan, driver, measure=True, checkpoint=False)
+        if outcome.status == "ok":
+            m = outcome.measurements
+            bbox_str = f"{m.bbox}" if m and m.bbox else "—"
+            vol_str = f"{m.volume_mm3:g} мм³" if m and m.volume_mm3 else "—"
+            mass_str = f"{m.mass_g:g} г" if m and m.mass_g else "—"
+            return (
+                f"Построено по описанию: «{plan.title}» ({outcome.applied} операций за {outcome.duration_ms} мс).\n"
+                f"• Габариты: {bbox_str}\n"
+                f"• Объём: {vol_str}\n"
+                f"• Масса: {mass_str}"
+            )
+        return f"Сбой на операции {outcome.failed_op}: {outcome.error}"
+    except Exception as exc:
+        return f"Ошибка построения по тексту: {exc}"
 
 
 def tool_kompas_measure() -> str:
@@ -163,7 +266,10 @@ def tool_kompas_build_primitive(
     outcome = execute(plan, driver, measure=True, checkpoint=False)
     if outcome.status == "ok":
         m = outcome.measurements
-        return f"Форма '{shape}' построена. Габариты: {m.bbox}, объём: {m.volume_mm3:g} мм³."
+        bbox_str = f"{m.bbox}" if m and m.bbox else "—"
+        vol_str = f"{m.volume_mm3:g} мм³" if m and m.volume_mm3 else "—"
+        mass_str = f"{m.mass_g:g} г" if m and m.mass_g else "—"
+        return f"Форма '{shape}' построена. Габариты: {bbox_str}, объём: {vol_str}, масса: {mass_str}."
     return f"Ошибка при построении формы: {outcome.error}"
 
 
@@ -186,7 +292,7 @@ TOOLS_SCHEMA = [
     },
     {
         "name": "kompas_measure",
-        "description": "Снять точные физические характеристики активной детали (габариты, объём, масса, число тел).",
+        "description": "Снять точные физические характеристики активной детали (габариты, объём, масса, моменты инерции, число тел).",
         "inputSchema": {"type": "object", "properties": {}, "required": []},
     },
     {
@@ -200,13 +306,41 @@ TOOLS_SCHEMA = [
     },
     {
         "name": "kompas_execute_plan",
-        "description": "Применить пакет 3D-операций (Plan) к активной детали в КОМПАС-3D.",
+        "description": "Применить пакет 3D-операций (Plan) к КОМПАС-3D (эскизы, выдавливание, вращение, массивы, фаски, скругления, оболочка, рёбра).",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "plan": {"type": "object", "description": "Объект Plan с массивом ops"}
             },
             "required": ["plan"],
+        },
+    },
+    {
+        "name": "kompas_run_script",
+        "description": "Выполнить параметрический Python-скрипт на базе класса Деталь (поддерживает эвольвентные шестерни эвольвента(), точки_по_кругу(), зазор(), под_резьбу(), зенковка(), фаски, скругления, массивы).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "script": {
+                    "type": "string",
+                    "description": "Python-код, создающий объект `деталь = Деталь('Название')`",
+                }
+            },
+            "required": ["script"],
+        },
+    },
+    {
+        "name": "kompas_build_from_text",
+        "description": "Построить типовую машиностроительную деталь по русскоязычному описанию (пластина, брусок, диск, шайба, втулка, фланец, крышка, кронштейн; поддержка крепежа М1.6–М20).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "description": {
+                    "type": "string",
+                    "description": "Описание на русском, например: 'фланец ⌀100 толщиной 8, центральное отверстие 40, 6 отверстий под М8 на диаметре 70'",
+                }
+            },
+            "required": ["description"],
         },
     },
     {
@@ -230,24 +364,39 @@ TOOLS_SCHEMA = [
 ]
 
 
+def _dispatch_tool_impl(name: str, arguments: dict[str, Any]) -> str:
+    try:
+        if name == "kompas_status":
+            return tool_kompas_status()
+        elif name == "kompas_new_part":
+            return tool_kompas_new_part(**arguments)
+        elif name == "kompas_execute_plan":
+            return tool_kompas_execute_plan(**arguments)
+        elif name == "kompas_run_script":
+            return tool_kompas_run_script(**arguments)
+        elif name == "kompas_build_from_text":
+            return tool_kompas_build_from_text(**arguments)
+        elif name == "kompas_measure":
+            return tool_kompas_measure()
+        elif name == "kompas_save":
+            return tool_kompas_save(**arguments)
+        elif name == "kompas_build_primitive":
+            return tool_kompas_build_primitive(**arguments)
+        else:
+            return f"Инструмент '{name}' не найден"
+    except Exception as exc:
+        log.exception("Исключение внутри инструмента %s: %s", name, exc)
+        return f"Ошибка при выполнении {name}: {exc}"
+
+
 def dispatch_tool(name: str, arguments: dict[str, Any]) -> str:
-    if name == "kompas_status":
-        return tool_kompas_status()
-    elif name == "kompas_new_part":
-        return tool_kompas_new_part(**arguments)
-    elif name == "kompas_execute_plan":
-        return tool_kompas_execute_plan(**arguments)
-    elif name == "kompas_measure":
-        return tool_kompas_measure()
-    elif name == "kompas_save":
-        return tool_kompas_save(**arguments)
-    elif name == "kompas_build_primitive":
-        return tool_kompas_build_primitive(**arguments)
-    else:
-        return f"Инструмент '{name}' не найден"
+    """Диспетчеризация через выделенный поток COM."""
+    worker = get_com_worker()
+    return worker.call(_dispatch_tool_impl, name, arguments)
 
 
 # ── Обработчик JSON-RPC 2.0 ──────────────────────────────────────────────────
+
 
 def handle_rpc_request(req: dict[str, Any]) -> dict[str, Any] | None:
     method = req.get("method")
@@ -296,6 +445,7 @@ def handle_rpc_request(req: dict[str, Any]) -> dict[str, Any] | None:
 
 
 # ── Транспорт 1: stdio ───────────────────────────────────────────────────────
+
 
 def run_stdio():
     log.info("Запуск KOMPAS MCP сервера через stdio...")
@@ -386,17 +536,21 @@ class MCPSSEHandler(http.server.BaseHTTPRequestHandler):
                 self.send_header("Access-Control-Allow-Origin", "*")
                 self.end_headers()
             except Exception as exc:
-                self.send_response(400)
+                log.exception("Ошибка при обработке запроса POST: %s", exc)
+                self.send_response(202)
                 self.send_header("Access-Control-Allow-Origin", "*")
                 self.end_headers()
-                self.wfile.write(str(exc).encode("utf-8"))
         else:
             self.send_response(404)
             self.end_headers()
 
 
+class ReusableThreadingHTTPServer(http.server.ThreadingHTTPServer):
+    allow_reuse_address = True
+
+
 def run_sse(host: str = "0.0.0.0", port: int = 8000):
-    server = http.server.ThreadingHTTPServer((host, port), MCPSSEHandler)
+    server = ReusableThreadingHTTPServer((host, port), MCPSSEHandler)
     log.info("=" * 60)
     log.info("KOMPAS-3D MCP сервер запущен в режиме SSE!")
     log.info("Адрес для подключения агента: http://%s:%d/sse", host if host != "0.0.0.0" else "127.0.0.1", port)

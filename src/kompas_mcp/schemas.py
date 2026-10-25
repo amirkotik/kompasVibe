@@ -52,10 +52,44 @@ class Measurements(BaseModel):
 
 
 class Deviation(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
     what: str
     expected: Any
     measured: Any
     delta_rel: float | None = None
+
+    def __str__(self) -> str:
+        if self.measured is None:
+            return f"{self.what}: не измерено, ждали {self.expected}"
+        if self.delta_rel is None:
+            return f"{self.what}: {self.measured} против {self.expected}"
+        return f"{self.what}: {self.measured:g} против {self.expected:g} (расхождение {self.delta_rel * 100:.2f}%)"
+
+
+class Expectation(BaseModel):
+    """Ожидаемые физические характеристики детали для автоматической приёмки."""
+    model_config = ConfigDict(extra="forbid")
+
+    size_mm: tuple[float, float, float] | None = None
+    internal_mm: tuple[float, ...] | None = None
+    volume_mm3: float | None = Field(default=None, gt=0)
+    bodies: int | None = Field(default=None, ge=0)
+    min_faces: int | None = Field(default=None, ge=0)
+    solid: bool | None = None
+    inertia: tuple[float, float, float] | None = None
+    tol_rel: float = Field(default=0.01, gt=0, le=0.5)
+    tol_abs_mm: float = Field(default=0.1, ge=0)
+
+    def is_empty(self) -> bool:
+        return not any((
+            self.size_mm,
+            self.volume_mm3,
+            self.inertia,
+            self.bodies is not None,
+            self.min_faces is not None,
+            self.solid is not None,
+        ))
 
 
 class Verdict(BaseModel):
@@ -63,6 +97,98 @@ class Verdict(BaseModel):
     checked: int = 0
     deviations: list[Deviation] = Field(default_factory=list)
     note: str = ""
+
+    def summary(self) -> str:
+        head = ("принято" if self.ok else "отклонено") + f", сверено позиций: {self.checked}"
+        lines = [head]
+        if self.note:
+            lines.append("  " + self.note)
+        lines += ["  " + str(d) for d in self.deviations]
+        return "\n".join(lines)
+
+
+def _within(expected: float, measured: float, tol_rel: float, tol_abs: float) -> tuple[bool, float]:
+    diff = abs(measured - expected)
+    rel = diff / abs(expected) if expected else math.inf
+    return (diff <= tol_abs or rel <= tol_rel), rel
+
+
+def check_integrity(measurements: Measurements | None, expected_bodies: int | None = None) -> list[Deviation]:
+    devs: list[Deviation] = []
+    if measurements is None:
+        return [Deviation(what="целостность", expected=1, measured=None)]
+    if measurements.bodies is not None and measurements.bodies == 0:
+        devs.append(Deviation(what="тел построено", expected=1, measured=0))
+    elif measurements.bodies is not None and measurements.bodies > 1 and expected_bodies is None:
+        devs.append(
+            Deviation(
+                what=f"деталь распалась на {measurements.bodies} тел",
+                expected=1,
+                measured=measurements.bodies,
+            )
+        )
+    if measurements.volume_mm3 is not None and measurements.volume_mm3 <= 0:
+        devs.append(Deviation(what="объём положителен", expected=1, measured=0))
+    if measurements.broken_operations:
+        devs.append(
+            Deviation(
+                what=f"вырожденные операции ({', '.join(measurements.broken_operations[:5])})",
+                expected=0,
+                measured=len(measurements.broken_operations),
+            )
+        )
+    return devs
+
+
+def check_expectation(measurements: Measurements, expectation: Expectation | None) -> Verdict:
+    integrity_devs = check_integrity(
+        measurements, expectation.bodies if expectation is not None else None
+    )
+    if expectation is None or expectation.is_empty():
+        return Verdict(
+            ok=not integrity_devs,
+            checked=1,
+            deviations=integrity_devs,
+            note="проверена целостность тела" if not integrity_devs else "нарушена целостность",
+        )
+
+    devs: list[Deviation] = list(integrity_devs)
+    checked = 0
+
+    if expectation.size_mm is not None:
+        if measurements.bbox is None:
+            checked += 3
+            for axis, want in zip("XYZ", expectation.size_mm):
+                devs.append(Deviation(what=f"габарит {axis}", expected=want, measured=None))
+        else:
+            for axis, want, have in zip("XYZ", expectation.size_mm, measurements.bbox.size):
+                checked += 1
+                ok, rel = _within(want, have, expectation.tol_rel, expectation.tol_abs_mm)
+                if not ok:
+                    devs.append(Deviation(what=f"габарит {axis}", expected=want, measured=have, delta_rel=rel))
+
+    if expectation.volume_mm3 is not None:
+        checked += 1
+        if measurements.volume_mm3 is None:
+            devs.append(Deviation(what="объём, мм³", expected=expectation.volume_mm3, measured=None))
+        else:
+            ok, rel = _within(expectation.volume_mm3, measurements.volume_mm3, expectation.tol_rel, 0.0)
+            if not ok:
+                devs.append(
+                    Deviation(
+                        what="объём, мм³",
+                        expected=expectation.volume_mm3,
+                        measured=measurements.volume_mm3,
+                        delta_rel=rel,
+                    )
+                )
+
+    if expectation.bodies is not None:
+        checked += 1
+        if measurements.bodies != expectation.bodies:
+            devs.append(Deviation(what="тел", expected=expectation.bodies, measured=measurements.bodies))
+
+    return Verdict(ok=not devs, checked=checked, deviations=devs)
 
 
 # ── Атомарные операции плана ────────────────────────────────────────────────
@@ -281,10 +407,12 @@ _SHAPE_FEATURES = {
 
 class Plan(BaseModel):
     """Пакет операций построения детали."""
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="Ignore" if False else "forbid")
 
+    plan_version: str = "1.0"
     title: str = Field(default="", max_length=200)
     ops: list[Operation] = Field(min_length=1)
+    expect: Expectation | None = None
 
     @model_validator(mode="after")
     def _validate_dag(self):
@@ -326,6 +454,7 @@ class Outcome(BaseModel):
     status: str = "ok"                     # ok | failed
     applied: int = 0
     measurements: Measurements | None = None
+    verdict: Verdict | None = None
     error: str = ""
     failed_op: str = ""
     duration_ms: int = 0

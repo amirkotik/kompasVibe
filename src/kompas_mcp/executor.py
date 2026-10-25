@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 from .driver import KompasDriver, DriverError
-from .schemas import Plan, Outcome
+from .schemas import Plan, Outcome, check_expectation
 
 _OP_METHODS = {
     "document.new": "document_new",
@@ -14,11 +14,21 @@ _OP_METHODS = {
     "sketch.rectangle": "sketch_rectangle",
     "sketch.circle": "sketch_circle",
     "sketch.polygon": "sketch_polygon",
+    "sketch.arc": "sketch_arc",
+    "sketch.ellipse": "sketch_ellipse",
     "sketch.slot": "sketch_slot",
+    "sketch.rounded_rect": "sketch_rounded_rect",
     "feature.extrude": "feature_extrude",
     "feature.revolve": "feature_revolve",
+    "feature.fillet": "feature_fillet",
+    "feature.chamfer": "feature_chamfer",
     "feature.hole": "feature_hole",
     "feature.pattern.circular": "feature_pattern_circular",
+    "feature.pattern.linear": "feature_pattern_linear",
+    "feature.mirror": "feature_mirror",
+    "feature.shell": "feature_shell",
+    "feature.rib": "feature_rib",
+    "feature.draft": "feature_draft",
 }
 
 _SKIP_FIELDS = {"op", "id"}
@@ -29,7 +39,7 @@ def _get_kwargs(op) -> dict:
 
 
 def execute(plan: Plan, driver: KompasDriver, *, measure: bool = True, checkpoint: bool = True) -> Outcome:
-    """Применить пакет операций к открытому КОМПАС-3D с контролем ошибок и откатом."""
+    """Применить пакет операций к открытому КОМПАС-3D с контролем ошибок, приёмкой и откатом."""
     started = time.monotonic()
     out = Outcome()
 
@@ -68,6 +78,7 @@ def execute(plan: Plan, driver: KompasDriver, *, measure: bool = True, checkpoin
     if measure:
         try:
             out.measurements = driver.measure()
+            out.verdict = check_expectation(out.measurements, plan.expect)
         except Exception as exc:
             out.status = "failed"
             out.error = f"Не удалось измерить результат: {exc}"

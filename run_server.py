@@ -1,11 +1,16 @@
-"""Точка прямого запуска MCP-сервера КОМПАС-3D.
+"""Точка прямого запуска MCP-сервера КОМПАС-3D."""
 
-Добавляет папку src в sys.path автоматически, избавляя от необходимости
-настраивать PYTHONPATH в Windows.
-"""
-
+import os
 import sys
 from pathlib import Path
+
+# Принудительно включаем UTF-8 для консоли Windows
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
+os.environ["PYTHONIOENCODING"] = "utf-8"
 
 # Автоматически добавляем src в пути поиска Python
 src_path = Path(__file__).resolve().parent / "src"
