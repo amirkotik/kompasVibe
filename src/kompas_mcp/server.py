@@ -649,11 +649,23 @@ class ReusableThreadingHTTPServer(http.server.ThreadingHTTPServer):
     allow_reuse_address = True
 
 
+def _get_lan_ip() -> str:
+    import socket
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("8.8.8.8", 80))
+            return s.getsockname()[0]
+    except Exception:
+        return "10.211.55.9"
+
+
 def run_sse(host: str = "0.0.0.0", port: int = 8000):
     server = ReusableThreadingHTTPServer((host, port), MCPSSEHandler)
+    lan_ip = _get_lan_ip() if host == "0.0.0.0" else host
     log.info("=" * 60)
-    log.info("KOMPAS-3D MCP сервер запущен в режиме SSE!")
-    log.info("Адрес для подключения агента: http://%s:%d/sse", host if host != "0.0.0.0" else "127.0.0.1", port)
+    log.info("KOMPAS-3D MCP сервер запущен в режиме SSE (слушает %s:%d)!", host, port)
+    log.info("Адрес для подключения с Mac:     http://%s:%d/sse", lan_ip, port)
+    log.info("Адрес для подключения локально:  http://127.0.0.1:%d/sse", port)
     log.info("Для остановки нажмите Ctrl+C")
     log.info("=" * 60)
     try:
