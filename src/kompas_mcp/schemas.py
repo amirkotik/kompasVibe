@@ -322,7 +322,6 @@ class Plan(BaseModel):
         return {o.op for o in self.ops}
 
 
-@dataclass_outcome := BaseModel
 class Outcome(BaseModel):
     status: str = "ok"                     # ok | failed
     applied: int = 0
