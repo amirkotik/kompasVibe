@@ -186,8 +186,23 @@ def kompas_build_primitive(
 
 
 def main():
-    mcp.run(transport="stdio")
+    import argparse
+    parser = argparse.ArgumentParser(description="KOMPAS-3D Model Context Protocol (MCP) Server")
+    parser.add_argument("--transport", choices=["stdio", "sse"], default="stdio",
+                        help="Транспорт: stdio (локально) или sse (по сети, например из Parallels)")
+    parser.add_argument("--host", default="0.0.0.0", help="Хост для SSE (по умолчанию 0.0.0.0)")
+    parser.add_argument("--port", type=int, default=8000, help="Порт для SSE (по умолчанию 8000)")
+    args = parser.parse_args()
+
+    if args.transport == "sse":
+        mcp.settings.host = args.host
+        mcp.settings.port = args.port
+        print(f"Запуск MCP-сервера в режиме SSE на http://{args.host}:{args.port}/sse ...")
+        mcp.run(transport="sse")
+    else:
+        mcp.run(transport="stdio")
 
 
 if __name__ == "__main__":
     main()
+
