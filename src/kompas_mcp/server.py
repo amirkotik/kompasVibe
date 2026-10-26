@@ -162,11 +162,13 @@ def tool_kompas_run_script(script: str, task: str = "") -> str:
             verdict_str = outcome.verdict.summary() if outcome.verdict else "—"
             parts_str = f"\n• Компонентов в сборке: {m.parts}" if (m and m.parts is not None) else ""
             audit_str = f"\n• Вычитка задания: {'; '.join(task_issues)}" if task_issues else ""
+            saved_files = [getattr(op, "filename", "") for op in plan.ops if getattr(op, "op", "") == "document.save" and getattr(op, "filename", "")]
+            file_str = f"\n• Сохранённый файл: {', '.join(saved_files)}" if saved_files else ""
             reports.append(
                 f"Скрипт выполнен: «{plan.title}» ({outcome.applied} операций за {outcome.duration_ms} мс).\n"
                 f"• Габариты: {bbox_str}\n"
                 f"• Объём: {vol_str}\n"
-                f"• Масса: {mass_str}{parts_str}\n"
+                f"• Масса: {mass_str}{parts_str}{file_str}\n"
                 f"• Приёмка: {verdict_str}{audit_str}"
             )
 
@@ -605,9 +607,12 @@ class MCPSSEHandler(http.server.BaseHTTPRequestHandler):
                         self.wfile.write(payload.encode("utf-8"))
                         self.wfile.flush()
                     except queue.Empty:
-                        self.wfile.write(b": keepalive\r\n\r\n")
-                        self.wfile.flush()
-            except (BrokenPipeError, ConnectionResetError):
+                        try:
+                            self.wfile.write(b": keepalive\r\n\r\n")
+                            self.wfile.flush()
+                        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, ConnectionError):
+                            break
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, ConnectionError):
                 pass
             finally:
                 _sse_sessions.pop(session_id, None)

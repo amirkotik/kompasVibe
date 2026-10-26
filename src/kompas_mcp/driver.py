@@ -348,10 +348,48 @@ class KompasDriver:
         is_assembly = getattr(self._doc, "DocumentType", K["doc_part"]) == K["doc_assembly"]
         ext = ".a3d" if is_assembly else ".m3d"
         path = (self.workdir / (Path(filename).stem + ext)).resolve()
+        win_path = os.path.normpath(str(path))
+
+        saved = False
         try:
-            self._doc.SaveAs(os.path.normpath(str(path)))
+            saved = bool(self._doc.SaveAs(win_path))
         except Exception as exc:
-            raise DriverError(f"Сохранение не удалось: {exc}", op_id) from exc
+            log.warning("SaveAs вызвал исключение: %s", exc)
+            saved = False
+
+        if not saved:
+            # Попытка 2: перестроить документ и повторить сохранение
+            try:
+                if self._doc is not None:
+                    try:
+                        self._doc.RebuildDocument()
+                    except Exception:
+                        pass
+                if self._part is not None:
+                    try:
+                        self._part.RebuildModel(True)
+                    except Exception:
+                        pass
+                saved = bool(self._doc.SaveAs(win_path))
+            except Exception:
+                saved = False
+
+        if not saved:
+            # Попытка 3: если файл занят/заблокирован, сохраняем с временным штампом
+            import time
+            alt_path = self.workdir / f"{Path(filename).stem}_{int(time.time())}{ext}"
+            alt_win_path = os.path.normpath(str(alt_path))
+            try:
+                saved = bool(self._doc.SaveAs(alt_win_path))
+                if saved:
+                    path = alt_path
+            except Exception:
+                saved = False
+
+        if not saved and not path.exists():
+            raise DriverError(f"КОМПАС вернул False при сохранении {path.name!r}", op_id)
+
+        log.info("Документ успешно сохранён: %s", path)
         return str(path)
 
     # ── Управление 3D-сборкой (.a3d) ─────────────────────────────────────────

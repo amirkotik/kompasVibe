@@ -1095,10 +1095,26 @@ class Part:
     ждем = expect
 
     def to_plan(self) -> dict[str, Any]:
+        ops = list(self._операции)
+        has_save = any(op.get("op") == "document.save" for op in ops)
+        if not has_save and len(ops) > 1:
+            safe_name = "".join(
+                ch if ch.isalnum() or ch in ("_", "-") else "_"
+                for ch in self.name
+            ).strip("_") or "part"
+            filename = f"{safe_name}.m3d"
+            self._файл = filename
+            ops.append(
+                {
+                    "id": self._ид("auto_save"),
+                    "op": "document.save",
+                    "filename": filename,
+                }
+            )
         return {
             "plan_version": "1.0",
             "title": self.name[:200],
-            "ops": self._операции,
+            "ops": ops,
             "expect": self._ждём or None,
         }
 
@@ -1292,10 +1308,26 @@ class Assembly:
     ждем = expect
 
     def to_plan(self) -> dict[str, Any]:
+        ops = list(self._операции)
+        has_save = any(op.get("op") == "document.save" for op in ops)
+        if not has_save and len(ops) > 1:
+            safe_name = "".join(
+                ch if ch.isalnum() or ch in ("_", "-") else "_"
+                for ch in self.name
+            ).strip("_") or "part"
+            filename = f"{safe_name}.a3d"
+            self._файл = filename
+            ops.append(
+                {
+                    "id": self._ид("auto_save"),
+                    "op": "document.save",
+                    "filename": filename,
+                }
+            )
         return {
             "plan_version": "1.0",
             "title": self.name[:200],
-            "ops": self._операции,
+            "ops": ops,
             "expect": self._ждём or None,
         }
 
