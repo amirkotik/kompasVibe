@@ -328,9 +328,9 @@ def run_mcp_proxy():
 
 
 def main():
-    if len(sys.argv) < 2:
-        print(__doc__)
-        sys.exit(1)
+    if len(sys.argv) < 2 or sys.argv[1] in ("mcp", "--url"):
+        run_mcp_proxy()
+        return
 
     cmd = sys.argv[1]
     if cmd == "mcp":
