@@ -214,6 +214,13 @@ class DocumentRebuild(_Op):
     op: Literal["document.rebuild"] = "document.rebuild"
 
 
+class DocumentMaterial(_Op):
+    op: Literal["document.material"] = "document.material"
+    name: str = Field(min_length=1, max_length=120)
+    density: float = Field(default=7.85, gt=0)
+    marking: str = Field(default="", max_length=120)
+
+
 class AssemblyNew(_Op):
     op: Literal["assembly.new"] = "assembly.new"
     name: str = Field(default="Сборка", max_length=120)
@@ -229,7 +236,7 @@ class AssemblyAddPart(_Op):
     ry: float = 0.0
     rz: float = 0.0
     fixed: bool = False
-    external: bool = True
+    external: bool = False
 
 
 class SketchCreate(_Op):
@@ -259,6 +266,22 @@ class SketchPolygon(_Op):
     op: Literal["sketch.polygon"] = "sketch.polygon"
     sketch: str
     points: list[Point2] = Field(min_length=3)
+
+
+class SketchLine(_Op):
+    op: Literal["sketch.line"] = "sketch.line"
+    sketch: str
+    points: list[Point2] = Field(min_length=2)
+
+
+class SketchRegularPolygon(_Op):
+    op: Literal["sketch.regular_polygon"] = "sketch.regular_polygon"
+    sketch: str
+    sides: int = Field(default=6, ge=3, le=64)
+    diameter: float = Field(gt=0)
+    inscribed: bool = False
+    center: Point2 = (0.0, 0.0)
+    angle: float = 0.0
 
 
 class SketchArc(_Op):
@@ -314,6 +337,8 @@ class Extrude(_Op):
     op: Literal["feature.extrude"] = "feature.extrude"
     sketch: str
     depth: float = Field(gt=0)
+    depth2: float = Field(default=0.0, ge=0)
+    draft: float = Field(default=0.0, ge=-45.0, le=45.0)
     direction: Direction = "normal"
     mode: Mode = "new"
     profile: int | Literal["all"] = 0
@@ -324,6 +349,19 @@ class Revolve(_Op):
     sketch: str
     axis: Literal["X", "Y", "Z"] = "Z"
     angle: float = Field(default=360.0, gt=0, le=360.0)
+    mode: Mode = "new"
+
+
+class Loft(_Op):
+    op: Literal["feature.loft"] = "feature.loft"
+    sketches: list[str] = Field(min_length=2)
+    mode: Mode = "new"
+
+
+class Sweep(_Op):
+    op: Literal["feature.sweep"] = "feature.sweep"
+    profile: str
+    path: str
     mode: Mode = "new"
 
 
@@ -382,6 +420,13 @@ class Mirror(_Op):
     op: Literal["feature.mirror"] = "feature.mirror"
     of: str
     plane: PlaneName = "YZ"
+    offset: float = 0.0
+
+
+class MirrorBody(_Op):
+    op: Literal["feature.mirror_body"] = "feature.mirror_body"
+    plane: PlaneName = "YZ"
+    offset: float = 0.0
 
 
 class Shell(_Op):
@@ -406,23 +451,24 @@ class Draft(_Op):
 
 Operation = Annotated[
     Union[
-        DocumentNew, DocumentSave, DocumentRebuild,
+        DocumentNew, DocumentSave, DocumentRebuild, DocumentMaterial,
         AssemblyNew, AssemblyAddPart,
         SketchCreate, SketchRectangle, SketchCircle, SketchPolygon,
+        SketchLine, SketchRegularPolygon,
         SketchArc, SketchEllipse, SketchSlot, SketchRoundedRect,
-        Extrude, Revolve, Fillet, Chamfer, Hole,
-        CircularPattern, LinearPattern, Mirror,
+        Extrude, Revolve, Loft, Sweep, Fillet, Chamfer, Hole,
+        CircularPattern, LinearPattern, Mirror, MirrorBody,
         Shell, Rib, Draft,
     ],
     Field(discriminator="op"),
 ]
 
 _SHAPE_FEATURES = {
-    "feature.extrude", "feature.revolve", "feature.hole",
-    "feature.fillet", "feature.chamfer", "feature.rib",
+    "feature.extrude", "feature.revolve", "feature.loft", "feature.sweep",
+    "feature.hole", "feature.fillet", "feature.chamfer", "feature.rib",
     "feature.shell", "feature.draft",
     "feature.pattern.circular", "feature.pattern.linear",
-    "feature.mirror",
+    "feature.mirror", "feature.mirror_body",
 }
 
 
@@ -453,6 +499,12 @@ class Plan(BaseModel):
                         raise ValueError(f"{op.id}: {field_val!r} имеет неподходящий тип {kinds[field_val]}")
 
             check_ref(getattr(op, "sketch", None), {"sketch.create"})
+            if op.op == "feature.sweep":
+                check_ref(getattr(op, "profile", None), {"sketch.create"})
+                check_ref(getattr(op, "path", None), {"sketch.create"})
+            if op.op == "feature.loft":
+                for sk_ref in getattr(op, "sketches", ()):
+                    check_ref(sk_ref, {"sketch.create"})
             check_ref(getattr(op, "on_face_of", None), {"feature.extrude"})
             if (edges := getattr(op, "edges", None)) is not None:
                 check_ref(edges.of, _SHAPE_FEATURES)

@@ -38,12 +38,19 @@ K = {
     "plane_YOZ": 3,          # o3d_planeYOZ
     "sketch": 5,             # o3d_sketch
     "face": 6,               # o3d_face — тип грани в FindObjectsByPointEx
+    "edge": 7,               # o3d_edge — ребро тела
     "body": 115,             # o3d_body -> IBody7, для счёта тел
     "boss_extrusion": 25,    # o3d_bossExtrusion   -> IExtrusion
     "cut_extrusion": 26,     # o3d_cutExtrusion    -> ICutExtrusion
     "planeOffset": 14,       # o3d_planeOffset     -> IPlane3DByOffset
     "boss_rotated": 28,      # o3d_bossRotated     -> IRotated
     "cut_rotated": 29,       # o3d_cutRotated      -> ICutRotated
+    "base_loft": 30,         # o3d_baseLoft        -> ILoft
+    "boss_loft": 31,         # o3d_bossLoft        -> ILoft
+    "cut_loft": 32,          # o3d_cutLoft         -> ICutLoft
+    "base_evolution": 45,    # o3d_baseEvolution   -> IEvolution (sweep)
+    "boss_evolution": 46,    # o3d_bossEvolution   -> IEvolution
+    "cut_evolution": 47,     # o3d_cutEvolution    -> ICutEvolution
     # ksEndTypeEnum
     "etBlind": 0,            # строго на глубину
     "etThroughAll": 1,       # через всю деталь
@@ -56,6 +63,7 @@ K = {
     "circular_pattern": 36,  # o3d_circularCopy    -> ICircularPattern
     "linear_pattern": 35,    # o3d_meshCopy        -> ILinearPattern
     "mirror_pattern": 48,    # o3d_mirrorOperation -> IMirrorPattern
+    "mirror_all": 49,        # o3d_mirrorAllOperation -> зеркало всего тела
     "chamfer": 33,           # o3d_chamfer         -> IChamfer
     "fillet": 34,            # o3d_fillet          -> IFillet
     "shell": 43,             # o3d_shellOperation  -> IShell
@@ -87,13 +95,16 @@ class FaceSupport:
         return self.top if which == "top" else self.bottom
 
 
-def compute_support(plane: str, offset: float, depth: float, direction: str) -> FaceSupport:
+def compute_support(plane: str, offset: float, depth: float, direction: str, depth2: float = 0.0) -> FaceSupport:
     """Вычислить мировые координаты торцов выдавливания вдоль нормали плоскости."""
-    shift = {
-        "normal": (0.0, depth),
-        "reverse": (-depth, 0.0),
-        "symmetric": (-depth / 2, depth / 2),
-    }[direction]
+    if depth2 > 0:
+        shift = (-depth, depth2) if direction == "reverse" else (-depth2, depth)
+    else:
+        shift = {
+            "normal": (0.0, depth),
+            "reverse": (-depth, 0.0),
+            "symmetric": (-depth / 2, depth / 2),
+        }[direction]
     return FaceSupport(plane=plane, bottom=offset + shift[0], top=offset + shift[1])
 
 
@@ -160,6 +171,10 @@ class KompasDriver:
             app.Visible = self.visible
         except Exception:
             pass
+        try:
+            app.HideMessage = 1  # ksHideMessageYes — подавление модальных окон
+        except Exception:
+            pass
 
         self.cad_version = "неизвестна"
         try:
@@ -175,6 +190,18 @@ class KompasDriver:
 
         self._app = app
         return app
+
+    def _connect_api5(self) -> Any:
+        """Получить объект KOMPAS.Application.5 (iKompasObject) для гибридных операций API5."""
+        import pythoncom
+        from win32com import client as win32
+
+        pythoncom.CoInitialize()
+        try:
+            api5 = win32.GetActiveObject("KOMPAS.Application.5")
+        except Exception:
+            api5 = win32.Dispatch("KOMPAS.Application.5")
+        return api5
 
     def _cast(self, obj: Any, interface: str, op_id: str = "") -> Any:
         try:
@@ -224,8 +251,10 @@ class KompasDriver:
 
     # ── Адресация граней ─────────────────────────────────────────────────────
 
-    def _mark_support(self, op_id: str, *, plane: str, offset: float, depth: float, direction: str) -> None:
-        self._supports[op_id] = compute_support(plane, offset, depth, direction)
+    def _mark_support(
+        self, op_id: str, *, plane: str, offset: float, depth: float, direction: str, depth2: float = 0.0
+    ) -> None:
+        self._supports[op_id] = compute_support(plane, offset, depth, direction, depth2=depth2)
 
     def _support_for(self, op_id: str, on_face_of: str, face: str) -> tuple[str, float]:
         support = self._supports.get(on_face_of)
@@ -263,12 +292,59 @@ class KompasDriver:
         part = self._require_part(op_id)
         try:
             part.RebuildModel(True)
+            if self._doc is not None:
+                try:
+                    self._doc.RebuildDocument()
+                except Exception:
+                    pass
         except Exception as exc:
             raise DriverError(f"Перестроение не удалось: {exc}", op_id) from exc
+
+    def document_material(self, op_id: str, *, name: str, density: float = 7.85, marking: str = "") -> None:
+        part = self._require_part(op_id)
+        try:
+            if marking:
+                try:
+                    part.Marking = str(marking)
+                except Exception:
+                    pass
+            part.SetMaterial(str(name), float(density))
+            part.Update()
+            part.RebuildModel(True)
+        except Exception as exc:
+            raise DriverError(f"Не удалось назначить материал {name!r}: {exc}", op_id) from exc
 
     def document_save(self, op_id: str, filename: str) -> str:
         if self._doc is None:
             raise DriverError("Нет открытого документа для сохранения", op_id)
+        raw_ext = Path(filename).suffix.lower()
+        export_formats = {".step": 3, ".stp": 3, ".iges": 4, ".igs": 4, ".stl": 6}
+        if raw_ext in export_formats:
+            path = (self.workdir / (Path(filename).stem + raw_ext)).resolve()
+            win_path = os.path.normpath(str(path))
+            try:
+                if self._part is not None:
+                    self._part.RebuildModel(True)
+            except Exception:
+                pass
+            saved = False
+            try:
+                api5 = self._connect_api5()
+                doc5 = api5.TransferInterface(self._doc, 1, 0) or api5.ActiveDocument3D()
+                if doc5 is not None:
+                    par = doc5.AdditionFormatParam()
+                    par.Init()
+                    par.format = export_formats[raw_ext]
+                    saved = bool(doc5.SaveAsToAdditionFormat(win_path, par))
+            except Exception:
+                saved = False
+            if not saved:
+                try:
+                    self._doc.SaveAs(win_path)
+                except Exception as exc:
+                    raise DriverError(f"Экспорт в {raw_ext} не удался: {exc}", op_id) from exc
+            return str(path)
+
         is_assembly = getattr(self._doc, "DocumentType", K["doc_part"]) == K["doc_assembly"]
         ext = ".a3d" if is_assembly else ".m3d"
         path = (self.workdir / (Path(filename).stem + ext)).resolve()
@@ -333,7 +409,7 @@ class KompasDriver:
         ry: float = 0.0,
         rz: float = 0.0,
         fixed: bool = False,
-        external: bool = True,
+        external: bool = False,
     ) -> None:
         top = self._require_part(op_id)
         raw_path = Path(file)
@@ -368,6 +444,11 @@ class KompasDriver:
                 comp.Fixed = True
             comp.Update()
             top.RebuildModel(True)
+            if self._doc is not None:
+                try:
+                    self._doc.RebuildDocument()
+                except Exception:
+                    pass
         except DriverError:
             raise
         except Exception as exc:
@@ -538,6 +619,28 @@ class KompasDriver:
             entity.Update()
         self._sketch_probe.setdefault(sketch, (center[0] + diameter / 2, center[1]))
 
+    def sketch_line(
+        self,
+        op_id: str,
+        *,
+        sketch: str,
+        points: Sequence[tuple[float, float]],
+    ) -> None:
+        if len(points) < 2:
+            raise DriverError("Ломаная линия (sketch.line) требует минимум 2 точки", op_id)
+        entity, drawing = self._edit_sketch(sketch, op_id)
+        try:
+            for i in range(len(points) - 1):
+                x1, y1 = points[i]
+                x2, y2 = points[i + 1]
+                self._draw_line(drawing, x1, y1, x2, y2, op_id)
+        finally:
+            entity.EndEdit()
+            entity.Update()
+        self._sketch_probe.setdefault(
+            sketch, ((points[0][0] + points[1][0]) / 2, (points[0][1] + points[1][1]) / 2)
+        )
+
     def sketch_polygon(
         self,
         op_id: str,
@@ -556,6 +659,46 @@ class KompasDriver:
             entity.Update()
         self._sketch_probe.setdefault(
             sketch, ((points[0][0] + points[1][0]) / 2, (points[0][1] + points[1][1]) / 2)
+        )
+
+    def sketch_regular_polygon(
+        self,
+        op_id: str,
+        *,
+        sketch: str,
+        sides: int = 6,
+        diameter: float,
+        inscribed: bool = False,
+        center: tuple[float, float] = (0.0, 0.0),
+        angle: float = 0.0,
+    ) -> None:
+        if sides < 3:
+            raise DriverError("Правильный многоугольник требует минимум 3 стороны", op_id)
+        entity, drawing = self._edit_sketch(sketch, op_id)
+        cx, cy = center
+        r_base = float(diameter) / 2.0
+        # Для вписанной окружности (inscribed=True, под ключ S=diameter) радиус вершин R = r / cos(pi/n)
+        r_vertex = r_base / math.cos(math.pi / sides) if inscribed else r_base
+        a0 = math.radians(float(angle))
+        pts = [
+            (
+                cx + r_vertex * math.cos(a0 + 2.0 * math.pi * i / sides),
+                cy + r_vertex * math.sin(a0 + 2.0 * math.pi * i / sides),
+            )
+            for i in range(sides)
+        ]
+        try:
+            # Строим замкнутым контуром из отрезков: это гарантирует предсказуемые вершины,
+            # точные вертикальные рёбра для fillet(where="vertical") и совместимость с IExtrusion/ILoft
+            for i in range(sides):
+                x1, y1 = pts[i]
+                x2, y2 = pts[(i + 1) % sides]
+                self._draw_line(drawing, x1, y1, x2, y2, op_id)
+        finally:
+            entity.EndEdit()
+            entity.Update()
+        self._sketch_probe.setdefault(
+            sketch, ((pts[0][0] + pts[1][0]) / 2, (pts[0][1] + pts[1][1]) / 2)
         )
 
     def sketch_arc(
@@ -719,6 +862,8 @@ class KompasDriver:
         direction: str = "normal",
         mode: str = "new",
         profile: int | str = 0,
+        depth2: float = 0.0,
+        draft: float = 0.0,
     ) -> None:
         part = self._require_part(op_id)
         entity = self._sketches.get(sketch)
@@ -742,13 +887,21 @@ class KompasDriver:
                 "symmetric": (K["dtMiddlePlane"], True),
             }[direction]
 
+        draft_deg = abs(float(draft))
+        draft_outward = float(draft) < 0.0
+
         try:
             container = CastTo(part, "IModelContainer")
             raw = container.Extrusions.Add(kind)
             op = CastTo(raw, "IExtrusion")
             op.Sketch = entity
-            op.Direction = dt
-            op.SetSideParameters(side, K["etBlind"], float(depth), 0.0, False, None)
+            if float(depth2) > 0.0:
+                op.Direction = K["dtBoth"]
+                op.SetSideParameters(side, K["etBlind"], float(depth), draft_deg, draft_outward, None)
+                op.SetSideParameters(not side, K["etBlind"], float(depth2), draft_deg, draft_outward, None)
+            else:
+                op.Direction = dt
+                op.SetSideParameters(side, K["etBlind"], float(depth), draft_deg, draft_outward, None)
             if not self._update(raw, op):
                 raise DriverError("КОМПАС отказался строить выдавливание" + self._explain_error(raw, op), op_id)
         except DriverError:
@@ -759,7 +912,9 @@ class KompasDriver:
         self._features[op_id] = op
         self._extrude_sketch[op_id] = sketch
         plane, offset = self._sketch_plane_offset[sketch]
-        self._mark_support(op_id, plane=plane, offset=offset, depth=float(depth), direction=direction)
+        self._mark_support(
+            op_id, plane=plane, offset=offset, depth=float(depth), direction=direction, depth2=float(depth2)
+        )
 
     def feature_revolve(
         self,
@@ -785,7 +940,18 @@ class KompasDriver:
             op.Profile = entity
             op.Axis = axis_obj
             op.SetAngle(True, float(angle))
-            if not self._update(raw, op):
+            try:
+                op.ToroidShapeType = True
+            except Exception:
+                pass
+            ok = self._update(raw, op)
+            if not ok or not bool(getattr(op, "Valid", True)):
+                try:
+                    op.ToroidShapeType = False
+                except Exception:
+                    pass
+                ok = self._update(raw, op)
+            if not ok:
                 raise DriverError("КОМПАС отказался строить вращение" + self._explain_error(raw, op), op_id)
         except DriverError:
             raise
@@ -794,6 +960,118 @@ class KompasDriver:
 
         self._features[op_id] = op
         self._extrude_sketch[op_id] = sketch
+
+    def feature_loft(
+        self,
+        op_id: str,
+        *,
+        sketches: Sequence[str],
+        mode: str = "new",
+    ) -> None:
+        part = self._require_part(op_id)
+        sk_objs = []
+        for s_id in sketches:
+            sk = self._sketches.get(s_id)
+            if sk is None:
+                raise DriverError(f"Эскиз {s_id!r} для loft не найден", op_id)
+            sk_objs.append(sk)
+
+        kind = K["cut_loft"] if mode == "cut" else K["base_loft"]
+        built_op = None
+        last_err = ""
+        # 1. Пробуем через API7 ILoft
+        try:
+            container = CastTo(part, "IModelContainer")
+            raw = container.Lofts.Add(kind)
+            if raw is not None:
+                op = CastTo(raw, "ILoft")
+                op.Sketchs = sk_objs
+                if self._update(raw, op) and bool(getattr(op, "Valid", True)):
+                    built_op = op
+        except Exception as exc:
+            last_err = str(exc)
+
+        # 2. Надёжный резерв через API5 (o3d_baseLoft=30 / o3d_cutLoft=32)
+        if built_op is None:
+            try:
+                api5 = self._connect_api5()
+                part5 = api5.TransferInterface(part, 1, 0)
+                e = part5.NewEntity(kind)
+                d = e.GetDefinition()
+                d.SetLoftParam(False, False, True)
+                sk_arr = d.Sketchs()
+                for sk in sk_objs:
+                    sk5 = api5.TransferInterface(sk, 1, 0)
+                    sk_arr.Add(sk5)
+                if not bool(e.Create()):
+                    raise RuntimeError("API5 Loft Create() вернул False")
+                part.RebuildModel(True)
+                built_op = e
+            except Exception as exc:
+                raise DriverError(f"Операция по сечениям (loft) не удалась: {exc} ({last_err})", op_id) from exc
+
+        self._features[op_id] = built_op
+
+    def feature_sweep(
+        self,
+        op_id: str,
+        *,
+        profile: str,
+        path: str,
+        mode: str = "new",
+    ) -> None:
+        part = self._require_part(op_id)
+        prof_obj = self._sketches.get(profile)
+        if prof_obj is None:
+            raise DriverError(f"Эскиз сечения {profile!r} для sweep не найден", op_id)
+        path_obj = self._sketches.get(path)
+        if path_obj is None:
+            raise DriverError(f"Эскиз траектории {path!r} для sweep не найден", op_id)
+
+        kind = K["cut_evolution"] if mode == "cut" else K["base_evolution"]
+        built_op = None
+        last_err = ""
+        # 1. Пробуем через API5 (проверенный способ из recipes §6 с PathPartArray)
+        try:
+            api5 = self._connect_api5()
+            part5 = api5.TransferInterface(part, 1, 0)
+            prof5 = api5.TransferInterface(prof_obj, 1, 0)
+            path5 = api5.TransferInterface(path_obj, 1, 0)
+            e = part5.NewEntity(kind)
+            d = e.GetDefinition()
+            d.SetSketch(prof5)
+            d.PathPartArray().Add(path5)
+            d.sketchShiftType = 2
+            if bool(e.Create()):
+                part.RebuildModel(True)
+                built_op = e
+        except Exception as exc:
+            last_err = str(exc)
+
+        # 2. Пробуем через API7 IEvolution
+        if built_op is None:
+            try:
+                container = CastTo(part, "IModelContainer")
+                raw = container.Evolutions.Add(kind)
+                op = CastTo(raw, "IEvolution")
+                op.Sketch = prof_obj
+                op.SketchShiftType = 2
+                for attr in ("PathObjects", "Path", "Edges"):
+                    try:
+                        setattr(op, attr, [path_obj])
+                        break
+                    except Exception:
+                        pass
+                if self._update(raw, op) and bool(getattr(op, "Valid", True)):
+                    built_op = op
+            except Exception as exc:
+                raise DriverError(
+                    f"Кинематическая операция (sweep) не удалась: {exc} ({last_err})", op_id
+                ) from exc
+
+        if built_op is None:
+            raise DriverError(f"Кинематическая операция (sweep) не удалась ({last_err})", op_id)
+        self._features[op_id] = built_op
 
     def feature_hole(
         self,
@@ -874,12 +1152,37 @@ class KompasDriver:
         # Если сверлим от базовой плоскости XY (offset == 0, on_face_of is None),
         # материал находится в направлении +Z (для cut_extrusion это dtReverse, side=False).
         into_minus_z = (on_face_of is not None and face == "top") or (on_face_of is None and offset > 0)
-        op.Direction = K["dtNormal"] if into_minus_z else K["dtReverse"]
         end_type = K["etThroughAll"] if through else K["etBlind"]
+
+        if through and on_face_of is None:
+            # Для сквозного отверстия от конструктивной плоскости режем в обе стороны (dtBoth),
+            # чтобы гарантированно пройти сквозь симметричное или смещённое тело.
+            op.Direction = K["dtBoth"]
+            op.SetSideParameters(True, K["etThroughAll"], 0.0, 0.0, False, None)
+            op.SetSideParameters(False, K["etThroughAll"], 0.0, 0.0, False, None)
+            if self._update(raw, op) and bool(getattr(op, "Valid", True)):
+                return op
+
+        op.Direction = K["dtNormal"] if into_minus_z else K["dtReverse"]
         op.SetSideParameters(into_minus_z, end_type, float(depth), 0.0, False, None)
-        if not self._update(raw, op):
-            raise DriverError("КОМПАС отказался сверлить отверстие" + self._explain_error(raw, op), op_id)
-        return op
+        if self._update(raw, op) and bool(getattr(op, "Valid", True)):
+            return op
+
+        # Автоматический разворот направления, если тело находится по другую сторону эскиза
+        alt_side = not into_minus_z
+        op.Direction = K["dtNormal"] if alt_side else K["dtReverse"]
+        op.SetSideParameters(alt_side, end_type, float(depth), 0.0, False, None)
+        if self._update(raw, op) and bool(getattr(op, "Valid", True)):
+            return op
+
+        if through:
+            op.Direction = K["dtBoth"]
+            op.SetSideParameters(True, K["etThroughAll"], 0.0, 0.0, False, None)
+            op.SetSideParameters(False, K["etThroughAll"], 0.0, 0.0, False, None)
+            if self._update(raw, op):
+                return op
+
+        raise DriverError("КОМПАС отказался сверлить отверстие" + self._explain_error(raw, op), op_id)
 
     # ── Массивы ──────────────────────────────────────────────────────────────
 
@@ -973,9 +1276,12 @@ class KompasDriver:
 
         self._build_pattern(op_id, "linear_pattern", "ILinearPattern", configure)
 
-    def feature_mirror(self, op_id: str, *, of: str, plane: str = "YZ") -> None:
+    def feature_mirror(self, op_id: str, *, of: str, plane: str = "YZ", offset: float = 0.0) -> None:
         source_op = self._require_feature(op_id, of)
-        plane_obj = self._require_part(op_id).DefaultObject(K[_PLANE_KEY[plane]])
+        part = self._require_part(op_id)
+        plane_obj = part.DefaultObject(K[_PLANE_KEY[plane]])
+        if offset:
+            plane_obj = self._offset_plane(plane_obj, float(offset), op_id)
 
         def configure(pat):
             pat.InitialObjects = [source_op]
@@ -984,7 +1290,133 @@ class KompasDriver:
 
         self._build_pattern(op_id, "mirror_pattern", "IMirrorPattern", configure)
 
+    def feature_mirror_body(self, op_id: str, *, plane: str = "YZ", offset: float = 0.0) -> None:
+        part = self._require_part(op_id)
+        plane_obj = part.DefaultObject(K[_PLANE_KEY[plane]])
+        if offset:
+            plane_obj = self._offset_plane(plane_obj, float(offset), op_id)
+
+        # 1. Пробуем через API5 (o3d_mirrorAllOperation = 49, recipes §5)
+        try:
+            api5 = self._connect_api5()
+            part5 = api5.TransferInterface(part, 1, 0)
+            plane5 = api5.TransferInterface(plane_obj, 1, 0)
+            e = part5.NewEntity(K["mirror_all"])
+            d = e.GetDefinition()
+            d.SetPlane(plane5)
+            if bool(e.Create()):
+                part.RebuildModel(True)
+                self._features[op_id] = e
+                return
+        except Exception:
+            pass
+
+        # 2. Резерв через API7 FeaturePatterns.Add(49)
+        def configure(pat):
+            pat.Plane = plane_obj
+            try:
+                pat.SaveInitialObjects = True
+            except Exception:
+                pass
+
+        self._build_pattern(op_id, "mirror_all", "IMirrorPattern", configure)
+
     # ── Скругления, фаски, оболочка, рёбра, уклон ────────────────────────────
+
+    @staticmethod
+    def _edge_endpoints(edge_raw: Any) -> tuple[tuple[float, float, float], tuple[float, float, float]] | None:
+        try:
+            edge = CastTo(edge_raw, "IEdge")
+            p1 = edge.GetPoint(True)
+            p2 = edge.GetPoint(False)
+        except Exception:
+            return None
+        if not p1 or not p2:
+            return None
+        v1 = list(p1)
+        v2 = list(p2)
+        c1 = v1[-3:] if len(v1) >= 3 else None
+        c2 = v2[-3:] if len(v2) >= 3 else None
+        if not c1 or not c2:
+            return None
+        return (float(c1[0]), float(c1[1]), float(c1[2])), (float(c2[0]), float(c2[1]), float(c2[2]))
+
+    @staticmethod
+    def _split_normal_uv(plane: str, pt: tuple[float, float, float]) -> tuple[float, float, float]:
+        x, y, z = pt
+        if plane == "XY":
+            return z, x, y
+        if plane == "XZ":
+            return y, x, z
+        return x, y, z  # YZ
+
+    def _faces_at_coord(self, op_id: str, support: FaceSupport, u: float, v: float, coord: float) -> list:
+        part = self._require_part(op_id)
+        place = {
+            "XY": lambda n: (u, v, n),
+            "XZ": lambda n: (u, n, v),
+            "YZ": lambda n: (n, u, v),
+        }[support.plane]
+        x, y, z = place(coord)
+        try:
+            found = part.FindObjectsByPointEx(x, y, z, True, 0.1)
+        except Exception:
+            found = ()
+        faces = [CastTo(obj, "IFace") for obj in (found or ()) if getattr(obj, "ModelObjectType", None) == K["face"]]
+        if faces:
+            return faces
+
+        # Координатный резерв: ищем плоские грани тела, лежащие на высоте coord (pitfalls #64)
+        try:
+            container = CastTo(part, "IModelContainer")
+            all_faces = container.Objects(K["face"])
+            if not isinstance(all_faces, (list, tuple)):
+                all_faces = [all_faces] if all_faces is not None else []
+        except Exception:
+            all_faces = []
+
+        matched = []
+        for f_raw in all_faces:
+            try:
+                f = CastTo(f_raw, "IFace")
+                if not getattr(f, "IsPlanar", True):
+                    continue
+                lim = f.LimitingEdges
+                edges = list(lim) if isinstance(lim, tuple) else ([lim] if lim is not None else [])
+                if not edges:
+                    continue
+                normals = []
+                for e in edges:
+                    pts = self._edge_endpoints(e)
+                    if pts:
+                        n1, _, _ = self._split_normal_uv(support.plane, pts[0])
+                        n2, _, _ = self._split_normal_uv(support.plane, pts[1])
+                        normals.extend((n1, n2))
+                if normals and all(abs(n - coord) < 0.2 for n in normals):
+                    matched.append(f)
+            except Exception:
+                continue
+        if matched:
+            return matched
+
+        raise DriverError(
+            f"Грань не найдена на координате {coord:g} (точка ({x:g}, {y:g}, {z:g}))", op_id
+        )
+
+    def _resolve_faces(self, op_id: str, selector: EdgeSelector | Any) -> list:
+        support = self._supports.get(selector.of)
+        if support is None:
+            raise DriverError(
+                f"Операция {selector.of!r} не оставила плоской грани, выбирать грани не на чем", op_id
+            )
+        sketch_id = self._extrude_sketch.get(selector.of)
+        u, v = self._sketch_probe.get(sketch_id, (0.0, 0.0))  # type: ignore[arg-type]
+        collected: list = []
+        if selector.where in ("top", "all", "horizontal"):
+            collected += self._faces_at_coord(op_id, support, u, v, support.top)
+        if selector.where in ("bottom", "all", "horizontal"):
+            collected += self._faces_at_coord(op_id, support, u, v, support.bottom)
+        return collected
 
     def _resolve_edges(self, op_id: str, edges: EdgeSelector | Any) -> list:
         part = self._require_part(op_id)
@@ -993,33 +1425,73 @@ class KompasDriver:
             raise DriverError(
                 f"Операция {edges.of!r} не оставила плоской грани, выбирать рёбра не на чем", op_id
             )
-        if edges.where not in ("top", "bottom", "all", "horizontal"):
+        if edges.where not in ("top", "bottom", "all", "horizontal", "vertical"):
             raise DriverError(
-                f"Выбор рёбер where={edges.where!r} не поддержан (доступны top, bottom, all, horizontal)",
+                f"Выбор рёбер where={edges.where!r} не поддержан (доступны top, bottom, all, horizontal, vertical)",
                 op_id,
             )
 
         sketch_id = self._extrude_sketch.get(edges.of)
         u, v = self._sketch_probe.get(sketch_id, (0.0, 0.0))  # type: ignore[arg-type]
-        place = {
-            "XY": lambda n: (u, v, n),
-            "XZ": lambda n: (u, n, v),
-            "YZ": lambda n: (n, u, v),
-        }[support.plane]
 
         def edges_at_coord(coord: float) -> list:
-            x, y, z = place(coord)
+            faces = self._faces_at_coord(op_id, support, u, v, coord)
+            out: list = []
+            for f in faces:
+                lim = f.LimitingEdges
+                out.extend(list(lim) if isinstance(lim, tuple) else ([lim] if lim is not None else []))
+            return out
+
+        if edges.where == "vertical":
             try:
-                found = part.FindObjectsByPointEx(x, y, z, True, 0.1)
+                container = CastTo(part, "IModelContainer")
+                all_faces = container.Objects(K["face"])
+                if not isinstance(all_faces, (list, tuple)):
+                    all_faces = [all_faces] if all_faces is not None else []
             except Exception as exc:
-                raise DriverError(f"Поиск грани в точке ({x:g}, {y:g}, {z:g}) не удался: {exc}", op_id) from exc
-            for obj in found or ():
-                if getattr(obj, "ModelObjectType", None) == K["face"]:
-                    lim = CastTo(obj, "IFace").LimitingEdges
-                    return list(lim) if isinstance(lim, tuple) else [lim]
-            raise DriverError(
-                f"Грань операции {edges.of!r} не найдена в точке ({x:g}, {y:g}, {z:g})", op_id
-            )
+                raise DriverError(f"Не удалось получить грани тела для поиска вертикальных рёбер: {exc}", op_id) from exc
+
+            n_min = min(support.bottom, support.top)
+            n_max = max(support.bottom, support.top)
+            vertical_edges: list = []
+            seen_midpoints: set[tuple[float, float, float]] = set()
+            for f_raw in all_faces:
+                try:
+                    f = CastTo(f_raw, "IFace")
+                    lim = f.LimitingEdges
+                    f_edges = list(lim) if isinstance(lim, tuple) else ([lim] if lim is not None else [])
+                except Exception:
+                    continue
+                for e_raw in f_edges:
+                    try:
+                        edge = CastTo(e_raw, "IEdge")
+                        if not getattr(edge, "IsStraight", True):
+                            continue
+                    except Exception:
+                        edge = e_raw
+                    pts = self._edge_endpoints(e_raw)
+                    if not pts:
+                        continue
+                    p1, p2 = pts
+                    n1, u1, v1 = self._split_normal_uv(support.plane, p1)
+                    n2, u2, v2 = self._split_normal_uv(support.plane, p2)
+                    if abs(u1 - u2) < 0.15 and abs(v1 - v2) < 0.15:
+                        lo, hi = min(n1, n2), max(n1, n2)
+                        if abs(lo - n_min) < 0.5 and abs(hi - n_max) < 0.5 and (hi - lo) > 0.2:
+                            mid = (
+                                round((p1[0] + p2[0]) / 2, 2),
+                                round((p1[1] + p2[1]) / 2, 2),
+                                round((p1[2] + p2[2]) / 2, 2),
+                            )
+                            if mid not in seen_midpoints:
+                                seen_midpoints.add(mid)
+                                vertical_edges.append(e_raw)
+            if not vertical_edges:
+                raise DriverError(
+                    f"Вертикальные рёбра операции {edges.of!r} в диапазоне [{n_min:g}, {n_max:g}] не найдены",
+                    op_id,
+                )
+            return vertical_edges
 
         collected: list = []
         if edges.where in ("top", "all", "horizontal"):
@@ -1068,14 +1540,21 @@ class KompasDriver:
         self._features[op_id] = chamfer
 
     def feature_shell(self, op_id: str, *, thickness: float, open_faces: EdgeSelector | Any | None = None) -> None:
-        faces = self._resolve_edges(op_id, open_faces) if open_faces else []
+        faces = self._resolve_faces(op_id, open_faces) if open_faces else []
         container = self._container(op_id)
         try:
             raw = container.AddObject(K["shell"])
             shell = self._cast(raw, "IShell", op_id)
             shell.Thickness = float(thickness)
+            try:
+                shell.ThinType = True
+            except Exception:
+                pass
             if faces:
-                shell.Faces = faces
+                try:
+                    shell.Faces = faces
+                except Exception:
+                    shell.BaseObjects = faces
             if not self._update(raw, shell):
                 raise DriverError("КОМПАС отказался строить оболочку" + self._explain_error(raw, shell), op_id)
         except DriverError:
@@ -1106,13 +1585,16 @@ class KompasDriver:
     def feature_draft(
         self, op_id: str, *, faces: EdgeSelector | Any, angle: float, neutral_plane: str = "XY"
     ) -> None:
-        face_objs = self._resolve_edges(op_id, faces)
+        face_objs = self._resolve_faces(op_id, faces)
         part = self._require_part(op_id)
         container = self._container(op_id)
         try:
             raw = container.AddObject(K["incline"])
             draft = self._cast(raw, "IIncline", op_id)
-            draft.Faces = face_objs
+            try:
+                draft.Faces = face_objs
+            except Exception:
+                draft.BaseObjects = face_objs
             draft.NeutralPlane = part.DefaultObject(K[_PLANE_KEY[neutral_plane]])
             draft.Angle = float(angle)
             if not self._update(raw, draft):
@@ -1167,6 +1649,10 @@ class KompasDriver:
             pass
         try:
             if self._doc is not None:
+                try:
+                    self._doc.RebuildDocument()
+                except Exception:
+                    pass
                 part = self._doc.TopPart
                 self._part = part
         except Exception:

@@ -178,6 +178,35 @@ class Part:
 
     окружность = circle
 
+    def line(
+        self,
+        sketch: str | None = None,
+        points: Iterable[Sequence[float]] | None = None,
+        *,
+        pts: Iterable[Sequence[float]] | None = None,
+        эскиз: str | None = None,
+        точки: Iterable[Sequence[float]] | None = None,
+    ) -> str:
+        sk = эскиз if эскиз is not None else sketch
+        raw_pts = точки if точки is not None else (pts if pts is not None else points)
+        if sk is None or raw_pts is None:
+            raise ValueError("line() requires sketch and points")
+        pt_list = [(float(x), float(y)) for x, y in raw_pts]
+        if len(pt_list) < 2:
+            raise ValueError("line() requires at least 2 points")
+        return self._добавить(
+            {
+                "id": self._ид("ln"),
+                "op": "sketch.line",
+                "sketch": sk,
+                "points": pt_list,
+            }
+        )
+
+    open_line = line
+    линия = line
+    ломаная = line
+
     def polygon(
         self,
         sketch: str | None = None,
@@ -206,6 +235,98 @@ class Part:
     contour = polygon
     polyline = polygon
     контур = polygon
+
+    def regular_polygon(
+        self,
+        sketch: str | None = None,
+        sides: int = 6,
+        diameter: float | None = None,
+        inscribed: bool = False,
+        center: Sequence[float] = (0.0, 0.0),
+        angle: float = 0.0,
+        *,
+        across_flats: float | None = None,
+        flat_to_flat: float | None = None,
+        radius: float | None = None,
+        эскиз: str | None = None,
+        сторон: int | None = None,
+        диаметр: float | None = None,
+        под_ключ: float | None = None,
+        вписанный: bool | None = None,
+        центр: Sequence[float] | None = None,
+        угол: float | None = None,
+    ) -> str:
+        sk = эскиз if эскиз is not None else sketch
+        actual_sides = сторон if сторон is not None else sides
+        af = под_ключ if под_ключ is not None else (across_flats if across_flats is not None else flat_to_flat)
+        if af is not None:
+            actual_d = float(af)
+            actual_insc = True
+        else:
+            actual_d = (
+                диаметр
+                if диаметр is not None
+                else (diameter if diameter is not None else (2.0 * float(radius) if radius is not None else None))
+            )
+            actual_insc = bool(вписанный if вписанный is not None else inscribed)
+        actual_c = центр if центр is not None else center
+        actual_a = угол if угол is not None else angle
+        if sk is None or actual_d is None:
+            raise ValueError("regular_polygon() requires sketch and diameter (or across_flats)")
+        return self._добавить(
+            {
+                "id": self._ид("rpg"),
+                "op": "sketch.regular_polygon",
+                "sketch": sk,
+                "sides": int(actual_sides),
+                "diameter": float(actual_d),
+                "inscribed": actual_insc,
+                "center": (float(actual_c[0]), float(actual_c[1])),
+                "angle": float(actual_a),
+            }
+        )
+
+    reg_polygon = regular_polygon
+    правильный_многоугольник = regular_polygon
+
+    def hex(
+        self,
+        sketch: str | None = None,
+        flat_to_flat: float | None = None,
+        center: Sequence[float] = (0.0, 0.0),
+        angle: float = 0.0,
+        *,
+        across_flats: float | None = None,
+        width: float | None = None,
+        diameter: float | None = None,
+        эскиз: str | None = None,
+        под_ключ: float | None = None,
+        центр: Sequence[float] | None = None,
+        угол: float | None = None,
+    ) -> str:
+        """Draw a regular hexagon by wrench flat-to-flat size S (or circumscribed circle diameter)."""
+        s_val = (
+            под_ключ
+            if под_ключ is not None
+            else (
+                flat_to_flat
+                if flat_to_flat is not None
+                else (across_flats if across_flats is not None else (width if width is not None else diameter))
+            )
+        )
+        if s_val is None:
+            raise ValueError("hex() requires flat_to_flat (wrench size S)")
+        return self.regular_polygon(
+            sketch=эскиз if эскиз is not None else sketch,
+            sides=6,
+            diameter=float(s_val),
+            inscribed=True,
+            center=центр if центр is not None else center,
+            angle=угол if угол is not None else angle,
+        )
+
+    hexagon = hex
+    шестигранник = hex
 
     def arc(
         self,
@@ -368,12 +489,16 @@ class Part:
         direction: str = "normal",
         profile: Any = 0,
         *,
+        depth2: float = 0.0,
+        draft: float = 0.0,
         height: float | None = None,
         distance: float | None = None,
         length: float | None = None,
         symmetric: bool = False,
         эскиз: str | None = None,
         глубина: float | None = None,
+        глубина2: float | None = None,
+        уклон: float | None = None,
         режим: str | None = None,
         направление: str | None = None,
         контур: Any = None,
@@ -392,6 +517,8 @@ class Part:
                 )
             )
         )
+        actual_depth2 = глубина2 if глубина2 is not None else depth2
+        actual_draft = уклон if уклон is not None else draft
         actual_mode = режим if режим is not None else mode
         actual_dir = направление if направление is not None else ("symmetric" if symmetric else direction)
         actual_prof = контур if контур is not None else profile
@@ -403,6 +530,8 @@ class Part:
                 "op": "feature.extrude",
                 "sketch": sk,
                 "depth": float(actual_depth),
+                "depth2": float(actual_depth2),
+                "draft": float(actual_draft),
                 "mode": actual_mode,
                 "direction": actual_dir,
                 "profile": actual_prof,
@@ -441,6 +570,64 @@ class Part:
         )
 
     вращать = revolve
+
+    def loft(
+        self,
+        sketches: Sequence[str] | None = None,
+        mode: str = "new",
+        *,
+        sections: Sequence[str] | None = None,
+        эскизы: Sequence[str] | None = None,
+        сечения: Sequence[str] | None = None,
+        режим: str | None = None,
+    ) -> str:
+        raw_sk = (
+            эскизы
+            if эскизы is not None
+            else (сечения if сечения is not None else (sections if sections is not None else sketches))
+        )
+        actual_mode = режим if режим is not None else mode
+        if not raw_sk or len(raw_sk) < 2:
+            raise ValueError("loft() requires at least 2 sketches")
+        return self._добавить(
+            {
+                "id": self._ид("lf"),
+                "op": "feature.loft",
+                "sketches": [str(s) for s in raw_sk],
+                "mode": actual_mode,
+            }
+        )
+
+    по_сечениям = loft
+
+    def sweep(
+        self,
+        profile: str | None = None,
+        path: str | None = None,
+        mode: str = "new",
+        *,
+        sketch: str | None = None,
+        trajectory: str | None = None,
+        сечение: str | None = None,
+        траектория: str | None = None,
+        режим: str | None = None,
+    ) -> str:
+        actual_prof = сечение if сечение is not None else (profile if profile is not None else sketch)
+        actual_path = траектория if траектория is not None else (path if path is not None else trajectory)
+        actual_mode = режим if режим is not None else mode
+        if actual_prof is None or actual_path is None:
+            raise ValueError("sweep() requires profile and path sketches")
+        return self._добавить(
+            {
+                "id": self._ид("sw"),
+                "op": "feature.sweep",
+                "profile": str(actual_prof),
+                "path": str(actual_path),
+                "mode": actual_mode,
+            }
+        )
+
+    по_траектории = sweep
 
     def hole(
         self,
@@ -605,11 +792,13 @@ class Part:
         self,
         feature: str | None = None,
         plane: str = "YZ",
+        offset: float = 0.0,
         *,
         of: str | None = None,
         operation: str | None = None,
         операция: str | None = None,
         плоскость: str | None = None,
+        смещение: float | None = None,
     ) -> str:
         op_id = (
             операция
@@ -617,6 +806,7 @@ class Part:
             else (of if of is not None else (operation if operation is not None else feature))
         )
         actual_plane = плоскость if плоскость is not None else plane
+        actual_offset = смещение if смещение is not None else offset
         if op_id is None:
             raise ValueError("mirror() requires feature")
         return self._добавить(
@@ -625,10 +815,34 @@ class Part:
                 "op": "feature.mirror",
                 "of": op_id,
                 "plane": actual_plane,
+                "offset": float(actual_offset),
             }
         )
 
     зеркалить = mirror
+
+    def mirror_body(
+        self,
+        plane: str = "YZ",
+        offset: float = 0.0,
+        *,
+        плоскость: str | None = None,
+        смещение: float | None = None,
+    ) -> str:
+        actual_plane = плоскость if плоскость is not None else plane
+        actual_offset = смещение if смещение is not None else offset
+        return self._добавить(
+            {
+                "id": self._ид("mb"),
+                "op": "feature.mirror_body",
+                "plane": actual_plane,
+                "offset": float(actual_offset),
+            }
+        )
+
+    mirror_all = mirror_body
+    зеркалить_тело = mirror_body
+    зеркалить_всё = mirror_body
 
     def fillet(
         self,
@@ -773,6 +987,34 @@ class Part:
 
     ребро = rib
 
+    def material(
+        self,
+        name: str | None = None,
+        density: float = 7.85,
+        marking: str = "",
+        *,
+        название: str | None = None,
+        плотность: float | None = None,
+        обозначение: str | None = None,
+    ) -> str:
+        actual_name = название if название is not None else name
+        actual_dens = плотность if плотность is not None else density
+        actual_mark = обозначение if обозначение is not None else marking
+        if not actual_name:
+            raise ValueError("material() requires material name")
+        return self._добавить(
+            {
+                "id": self._ид("mat"),
+                "op": "document.material",
+                "name": str(actual_name),
+                "density": float(actual_dens),
+                "marking": str(actual_mark),
+            }
+        )
+
+    set_material = material
+    материал = material
+
     def rebuild(self) -> str:
         return self._добавить({"id": self._ид("rb"), "op": "document.rebuild"})
 
@@ -900,7 +1142,7 @@ class Assembly:
         ry: float = 0.0,
         rz: float = 0.0,
         fixed: bool = False,
-        external: bool = True,
+        external: bool = False,
         *,
         file: str | Part | None = None,
         деталь_или_файл: str | Part | None = None,
@@ -947,6 +1189,34 @@ class Assembly:
     add_part = add
     insert = add
     вставить = add
+
+    def material(
+        self,
+        name: str | None = None,
+        density: float = 7.85,
+        marking: str = "",
+        *,
+        название: str | None = None,
+        плотность: float | None = None,
+        обозначение: str | None = None,
+    ) -> str:
+        actual_name = название if название is not None else name
+        actual_dens = плотность if плотность is not None else density
+        actual_mark = обозначение if обозначение is not None else marking
+        if not actual_name:
+            raise ValueError("material() requires material name")
+        return self._добавить(
+            {
+                "id": self._ид("mat"),
+                "op": "document.material",
+                "name": str(actual_name),
+                "density": float(actual_dens),
+                "marking": str(actual_mark),
+            }
+        )
+
+    set_material = material
+    материал = material
 
     def rebuild(self) -> str:
         return self._добавить({"id": self._ид("rb"), "op": "document.rebuild"})

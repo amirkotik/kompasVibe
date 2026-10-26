@@ -43,7 +43,10 @@ s = part.sketch(plane="XY", offset=0.0, on_face=None, face="top")
 # --- 2. 2D Sketch primitives ---
 part.rect(s, width, height, center=(0.0, 0.0))
 part.circle(s, diameter, center=(0.0, 0.0))
+part.regular_polygon(s, sides=6, diameter=20.0, inscribed=False, center=(0.0, 0.0), angle=0.0)
+part.hex(s, flat_to_flat=13.0, center=(0.0, 0.0), angle=0.0)  # hexagon by wrench flat-to-flat size S
 part.polygon(s, points)                  # closed polygon from list of [(x1, y1), (x2, y2), ...]
+part.line(s, points)                     # open polyline [(x1, y1), (x2, y2), ...] for sweep path or rib
 part.slot(s, length, width, center=(0.0, 0.0), angle=0.0)
 part.rounded_rect(s, width, height, radius, center=(0.0, 0.0))
 part.ellipse(s, width, height, center=(0.0, 0.0), angle=0.0)
@@ -52,8 +55,11 @@ part.arc(s, diameter, center=(0.0, 0.0), start_angle=0.0, end_angle=180.0)
 # --- 3. 3D Features ---
 # First base operation MUST use mode="new". Add material: mode="join", subtract: mode="cut".
 # direction: "normal" (+normal), "reverse" (-normal), "symmetric" (both sides, total depth)
-e = part.extrude(s, depth, mode="new", direction="normal", profile=0)
+# depth2 > 0 extrudes asymmetrically in both directions; draft sets draft angle in degrees
+e = part.extrude(s, depth, mode="new", direction="normal", depth2=0.0, draft=0.0)
 rv = part.revolve(s, axis="Z", angle=360.0, mode="new")
+lf = part.loft(sketches=[s1, s2], mode="new")       # loft between 2+ cross-section sketches
+sw = part.sweep(profile=s_prof, path=s_path, mode="new")  # sweep profile along path sketch
 
 # --- 4. Holes, Patterns, Fillets, Chamfers, Shell, Ribs ---
 # depth=None creates a through-all hole
@@ -63,16 +69,18 @@ h = part.hole(diameter, depth=None, plane="XY", offset=0.0,
 
 part.circular_pattern(h, count=6, axis="Z", angle=360.0)
 part.linear_pattern(h, count=4, step=20.0, axis="X", count2=1, step2=0.0, axis2="Y")
-part.mirror(h, plane="YZ")
+part.mirror(h, plane="YZ", offset=0.0)
+part.mirror_body(plane="YZ", offset=0.0)            # mirror entire solid body across plane
 
-# where: "top" | "bottom" | "all" | "horizontal"
+# where: "top" | "bottom" | "all" | "horizontal" | "vertical"
 part.fillet(e, radius=2.0, where="top")
 part.chamfer(e, distance=1.0, where="top", angle=45.0)
 part.shell(thickness=2.0, feature=e, where="top")
 part.rib(s, thickness=3.0, symmetric=True)
 
-# --- 5. Save & Verification (required!) ---
-part.save("part_name.m3d")
+# --- 5. Material, Save (.m3d / .step / .stl) & Verification (required!) ---
+part.material("Steel 45", density=7.85)
+part.save("part_name.m3d")                          # also supports .step / .stp / .stl
 part.expect(bbox=(X, Y, Z), volume=None, bodies=1, tol=0.02)
 ```
 
