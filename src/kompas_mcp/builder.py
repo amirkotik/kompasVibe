@@ -1,8 +1,7 @@
-"""Конструктор сложных параметрических планов (Деталь, эвольвента, точки_по_кругу) и безопасная песочница AST.
+"""Parametric 3D Part & Assembly Builder (Part, Assembly, involute_gear, bolt_circle) and safe AST sandbox.
 
-Позволяет ИИ-агенту писать лаконичный Python-код на русском языке для построения
-сложных деталей (зубчатых колёс с эвольвентным профилем, корпусов с бобышками, рёбрами,
-зенковками, фасками и массивами), который автоматически компилируется в проверенный Plan.
+Allows AI agents to write clean, concise Python scripts in English (with full backward-compatible
+Russian aliases) to construct complex 3D parts and multi-part 3D assemblies in KOMPAS-3D.
 """
 
 from __future__ import annotations
@@ -33,13 +32,15 @@ from .schemas import Plan
 _ACTIVE_REGISTRY: list[Any] | None = None
 
 
-class Деталь:
-    """Строящийся план 3D-детали. Каждый вызов добавляет операцию и возвращает её id."""
+class Part:
+    """Parametric 3D part builder (.m3d). Every operation appends to the plan and returns its operation id."""
 
-    def __init__(self, название: str = "Деталь") -> None:
-        self.название = название
+    def __init__(self, name: str = "Part", название: str | None = None) -> None:
+        actual_name = название if название is not None else name
+        self.name = actual_name
+        self.название = actual_name
         self._операции: list[dict[str, Any]] = [
-            {"id": "doc", "op": "document.new", "name": название[:120]}
+            {"id": "doc", "op": "document.new", "name": actual_name[:120]}
         ]
         self._счёт = 0
         self._ждём: dict[str, Any] = {}
@@ -47,340 +48,752 @@ class Деталь:
         if _ACTIVE_REGISTRY is not None:
             _ACTIVE_REGISTRY.append(self)
 
-    def _ид(self, префикс: str) -> str:
+    def _ид(self, prefix: str) -> str:
         self._счёт += 1
-        return f"{префикс}{self._счёт}"
+        return f"{prefix}{self._счёт}"
 
-    def _добавить(self, операция: dict[str, Any]) -> str:
-        self._операции.append(операция)
-        return операция["id"]
+    def _добавить(self, op_dict: dict[str, Any]) -> str:
+        self._операции.append(op_dict)
+        return op_dict["id"]
 
-    # ── Эскизы ───────────────────────────────────────────────────────────────
+    # ── 1. Sketches ──────────────────────────────────────────────────────────
 
-    def эскиз(
+    def sketch(
         self,
-        плоскость: str = "XY",
-        смещение: float = 0.0,
+        plane: str = "XY",
+        offset: float = 0.0,
+        on_face: str | None = None,
+        face: str = "top",
+        *,
+        on_face_of: str | None = None,
+        плоскость: str | None = None,
+        смещение: float | None = None,
         на_грани: str | None = None,
-        грань: str = "top",
+        грань: str | None = None,
     ) -> str:
+        actual_plane = плоскость if плоскость is not None else plane
+        actual_offset = смещение if смещение is not None else offset
+        actual_on_face = (
+            на_грани
+            if на_грани is not None
+            else (on_face_of if on_face_of is not None else on_face)
+        )
+        actual_face = грань if грань is not None else face
         return self._добавить(
             {
                 "id": self._ид("s"),
                 "op": "sketch.create",
-                "plane": плоскость,
-                "offset": float(смещение),
-                "on_face_of": на_грани,
-                "face": грань,
+                "plane": actual_plane,
+                "offset": float(actual_offset),
+                "on_face_of": actual_on_face,
+                "face": actual_face,
             }
         )
 
-    def прямоугольник(
+    create_sketch = sketch
+    эскиз = sketch
+
+    def rect(
         self,
-        эскиз: str,
-        ширина: float,
-        высота: float,
-        центр: Sequence[float] = (0.0, 0.0),
+        sketch: str | None = None,
+        width: float | None = None,
+        height: float | None = None,
+        center: Sequence[float] = (0.0, 0.0),
+        *,
+        w: float | None = None,
+        h: float | None = None,
+        эскиз: str | None = None,
+        ширина: float | None = None,
+        высота: float | None = None,
+        центр: Sequence[float] | None = None,
     ) -> str:
+        sk = эскиз if эскиз is not None else sketch
+        actual_w = ширина if ширина is not None else (w if w is not None else width)
+        actual_h = высота if высота is not None else (h if h is not None else height)
+        actual_c = центр if центр is not None else center
+        if sk is None or actual_w is None or actual_h is None:
+            raise ValueError("rect() requires sketch, width, and height")
         return self._добавить(
             {
                 "id": self._ид("r"),
                 "op": "sketch.rectangle",
-                "sketch": эскиз,
-                "width": float(ширина),
-                "height": float(высота),
-                "center": (float(центр[0]), float(центр[1])),
+                "sketch": sk,
+                "width": float(actual_w),
+                "height": float(actual_h),
+                "center": (float(actual_c[0]), float(actual_c[1])),
             }
         )
 
-    def окружность(
+    rectangle = rect
+    прямоугольник = rect
+
+    def circle(
         self,
-        эскиз: str,
-        диаметр: float,
-        центр: Sequence[float] = (0.0, 0.0),
+        sketch: str | None = None,
+        diameter: float | None = None,
+        center: Sequence[float] = (0.0, 0.0),
+        *,
+        d: float | None = None,
+        radius: float | None = None,
+        r: float | None = None,
+        эскиз: str | None = None,
+        диаметр: float | None = None,
+        радиус: float | None = None,
+        центр: Sequence[float] | None = None,
     ) -> str:
+        sk = эскиз if эскиз is not None else sketch
+        actual_d = (
+            диаметр
+            if диаметр is not None
+            else (
+                diameter
+                if diameter is not None
+                else (
+                    d
+                    if d is not None
+                    else (
+                        2.0 * float(radius)
+                        if radius is not None
+                        else (
+                            2.0 * float(r)
+                            if r is not None
+                            else (2.0 * float(радиус) if радиус is not None else None)
+                        )
+                    )
+                )
+            )
+        )
+        actual_c = центр if центр is not None else center
+        if sk is None or actual_d is None:
+            raise ValueError("circle() requires sketch and diameter (or radius)")
         return self._добавить(
             {
                 "id": self._ид("c"),
                 "op": "sketch.circle",
-                "sketch": эскиз,
-                "diameter": float(диаметр),
-                "center": (float(центр[0]), float(центр[1])),
+                "sketch": sk,
+                "diameter": float(actual_d),
+                "center": (float(actual_c[0]), float(actual_c[1])),
             }
         )
 
-    def контур(self, эскиз: str, точки: Iterable[Sequence[float]]) -> str:
-        pts = [(float(x), float(y)) for x, y in точки]
-        if len(pts) < 3:
-            raise ValueError("Контуру нужно хотя бы три точки")
+    окружность = circle
+
+    def polygon(
+        self,
+        sketch: str | None = None,
+        points: Iterable[Sequence[float]] | None = None,
+        *,
+        pts: Iterable[Sequence[float]] | None = None,
+        эскиз: str | None = None,
+        точки: Iterable[Sequence[float]] | None = None,
+    ) -> str:
+        sk = эскиз if эскиз is not None else sketch
+        raw_pts = точки if точки is not None else (pts if pts is not None else points)
+        if sk is None or raw_pts is None:
+            raise ValueError("polygon() requires sketch and points")
+        pt_list = [(float(x), float(y)) for x, y in raw_pts]
+        if len(pt_list) < 3:
+            raise ValueError("polygon() requires at least 3 points")
         return self._добавить(
             {
                 "id": self._ид("p"),
                 "op": "sketch.polygon",
-                "sketch": эскиз,
-                "points": pts,
+                "sketch": sk,
+                "points": pt_list,
             }
         )
 
-    def дуга(
+    contour = polygon
+    polyline = polygon
+    контур = polygon
+
+    def arc(
         self,
-        эскиз: str,
-        диаметр: float,
-        центр: Sequence[float] = (0.0, 0.0),
-        начало: float = 0.0,
-        конец: float = 180.0,
+        sketch: str | None = None,
+        diameter: float | None = None,
+        center: Sequence[float] = (0.0, 0.0),
+        start_angle: float = 0.0,
+        end_angle: float = 180.0,
+        *,
+        radius: float | None = None,
+        start: float | None = None,
+        end: float | None = None,
+        эскиз: str | None = None,
+        диаметр: float | None = None,
+        центр: Sequence[float] | None = None,
+        начало: float | None = None,
+        конец: float | None = None,
     ) -> str:
+        sk = эскиз if эскиз is not None else sketch
+        actual_d = (
+            диаметр
+            if диаметр is not None
+            else (diameter if diameter is not None else (2.0 * float(radius) if radius is not None else None))
+        )
+        actual_c = центр if центр is not None else center
+        a1 = начало if начало is not None else (start if start is not None else start_angle)
+        a2 = конец if конец is not None else (end if end is not None else end_angle)
+        if sk is None or actual_d is None:
+            raise ValueError("arc() requires sketch and diameter (or radius)")
         return self._добавить(
             {
                 "id": self._ид("ar"),
                 "op": "sketch.arc",
-                "sketch": эскиз,
-                "diameter": float(диаметр),
-                "center": (float(центр[0]), float(центр[1])),
-                "start_angle": float(начало),
-                "end_angle": float(конец),
+                "sketch": sk,
+                "diameter": float(actual_d),
+                "center": (float(actual_c[0]), float(actual_c[1])),
+                "start_angle": float(a1),
+                "end_angle": float(a2),
             }
         )
 
-    def паз(
+    дуга = arc
+
+    def slot(
         self,
-        эскиз: str,
-        длина: float,
-        ширина: float,
-        центр: Sequence[float] = (0.0, 0.0),
-        угол: float = 0.0,
+        sketch: str | None = None,
+        length: float | None = None,
+        width: float | None = None,
+        center: Sequence[float] = (0.0, 0.0),
+        angle: float = 0.0,
+        *,
+        эскиз: str | None = None,
+        длина: float | None = None,
+        ширина: float | None = None,
+        центр: Sequence[float] | None = None,
+        угол: float | None = None,
     ) -> str:
+        sk = эскиз if эскиз is not None else sketch
+        actual_l = длина if длина is not None else length
+        actual_w = ширина if ширина is not None else width
+        actual_c = центр if центр is not None else center
+        actual_a = угол if угол is not None else angle
+        if sk is None or actual_l is None or actual_w is None:
+            raise ValueError("slot() requires sketch, length, and width")
         return self._добавить(
             {
                 "id": self._ид("sl"),
                 "op": "sketch.slot",
-                "sketch": эскиз,
-                "length": float(длина),
-                "width": float(ширина),
-                "center": (float(центр[0]), float(центр[1])),
-                "angle": float(угол),
+                "sketch": sk,
+                "length": float(actual_l),
+                "width": float(actual_w),
+                "center": (float(actual_c[0]), float(actual_c[1])),
+                "angle": float(actual_a),
             }
         )
 
-    def скруглённый_прямоугольник(
+    паз = slot
+
+    def rounded_rect(
         self,
-        эскиз: str,
-        ширина: float,
-        высота: float,
-        радиус: float,
-        центр: Sequence[float] = (0.0, 0.0),
+        sketch: str | None = None,
+        width: float | None = None,
+        height: float | None = None,
+        radius: float | None = None,
+        center: Sequence[float] = (0.0, 0.0),
+        *,
+        w: float | None = None,
+        h: float | None = None,
+        r: float | None = None,
+        эскиз: str | None = None,
+        ширина: float | None = None,
+        высота: float | None = None,
+        радиус: float | None = None,
+        центр: Sequence[float] | None = None,
     ) -> str:
+        sk = эскиз if эскиз is not None else sketch
+        actual_w = ширина if ширина is not None else (w if w is not None else width)
+        actual_h = высота if высота is not None else (h if h is not None else height)
+        actual_r = радиус if радиус is not None else (r if r is not None else radius)
+        actual_c = центр if центр is not None else center
+        if sk is None or actual_w is None or actual_h is None or actual_r is None:
+            raise ValueError("rounded_rect() requires sketch, width, height, and radius")
         return self._добавить(
             {
                 "id": self._ид("rr"),
                 "op": "sketch.rounded_rect",
-                "sketch": эскиз,
-                "width": float(ширина),
-                "height": float(высота),
-                "radius": float(радиус),
-                "center": (float(центр[0]), float(центр[1])),
+                "sketch": sk,
+                "width": float(actual_w),
+                "height": float(actual_h),
+                "radius": float(actual_r),
+                "center": (float(actual_c[0]), float(actual_c[1])),
             }
         )
 
-    def эллипс(
+    скруглённый_прямоугольник = rounded_rect
+    скругленный_прямоугольник = rounded_rect
+
+    def ellipse(
         self,
-        эскиз: str,
-        ширина: float,
-        высота: float,
-        центр: Sequence[float] = (0.0, 0.0),
-        угол: float = 0.0,
+        sketch: str | None = None,
+        width: float | None = None,
+        height: float | None = None,
+        center: Sequence[float] = (0.0, 0.0),
+        angle: float = 0.0,
+        *,
+        эскиз: str | None = None,
+        ширина: float | None = None,
+        высота: float | None = None,
+        центр: Sequence[float] | None = None,
+        угол: float | None = None,
     ) -> str:
+        sk = эскиз if эскиз is not None else sketch
+        actual_w = ширина if ширина is not None else width
+        actual_h = высота if высота is not None else height
+        actual_c = центр if центр is not None else center
+        actual_a = угол if угол is not None else angle
+        if sk is None or actual_w is None or actual_h is None:
+            raise ValueError("ellipse() requires sketch, width, and height")
         return self._добавить(
             {
                 "id": self._ид("el"),
                 "op": "sketch.ellipse",
-                "sketch": эскиз,
-                "width": float(ширина),
-                "height": float(высота),
-                "center": (float(центр[0]), float(центр[1])),
-                "angle": float(угол),
+                "sketch": sk,
+                "width": float(actual_w),
+                "height": float(actual_h),
+                "center": (float(actual_c[0]), float(actual_c[1])),
+                "angle": float(actual_a),
             }
         )
 
-    # ── Формообразование ─────────────────────────────────────────────────────
+    эллипс = ellipse
 
-    def выдавить(
+    # ── 2. 3D Features ───────────────────────────────────────────────────────
+
+    def extrude(
         self,
-        эскиз: str,
-        глубина: float,
-        режим: str = "new",
-        направление: str = "normal",
-        контур: Any = 0,
+        sketch: str | None = None,
+        depth: float | None = None,
+        mode: str = "new",
+        direction: str = "normal",
+        profile: Any = 0,
+        *,
+        height: float | None = None,
+        distance: float | None = None,
+        length: float | None = None,
+        symmetric: bool = False,
+        эскиз: str | None = None,
+        глубина: float | None = None,
+        режим: str | None = None,
+        направление: str | None = None,
+        контур: Any = None,
     ) -> str:
+        sk = эскиз if эскиз is not None else sketch
+        actual_depth = (
+            глубина
+            if глубина is not None
+            else (
+                depth
+                if depth is not None
+                else (
+                    height
+                    if height is not None
+                    else (distance if distance is not None else length)
+                )
+            )
+        )
+        actual_mode = режим if режим is not None else mode
+        actual_dir = направление if направление is not None else ("symmetric" if symmetric else direction)
+        actual_prof = контур if контур is not None else profile
+        if sk is None or actual_depth is None:
+            raise ValueError("extrude() requires sketch and depth")
         return self._добавить(
             {
                 "id": self._ид("e"),
                 "op": "feature.extrude",
-                "sketch": эскиз,
-                "depth": float(глубина),
-                "mode": режим,
-                "direction": направление,
-                "profile": контур,
+                "sketch": sk,
+                "depth": float(actual_depth),
+                "mode": actual_mode,
+                "direction": actual_dir,
+                "profile": actual_prof,
             }
         )
 
-    def вращать(
+    выдавить = extrude
+
+    def revolve(
         self,
-        эскиз: str,
-        ось: str = "Z",
-        угол: float = 360.0,
-        режим: str = "new",
+        sketch: str | None = None,
+        axis: str = "Z",
+        angle: float = 360.0,
+        mode: str = "new",
+        *,
+        эскиз: str | None = None,
+        ось: str | None = None,
+        угол: float | None = None,
+        режим: str | None = None,
     ) -> str:
+        sk = эскиз if эскиз is not None else sketch
+        actual_axis = ось if ось is not None else axis
+        actual_angle = угол if угол is not None else angle
+        actual_mode = режим if режим is not None else mode
+        if sk is None:
+            raise ValueError("revolve() requires sketch")
         return self._добавить(
             {
                 "id": self._ид("rv"),
                 "op": "feature.revolve",
-                "sketch": эскиз,
-                "axis": ось,
-                "angle": float(угол),
-                "mode": режим,
+                "sketch": sk,
+                "axis": actual_axis,
+                "angle": float(actual_angle),
+                "mode": actual_mode,
             }
         )
 
-    def отверстие(
+    вращать = revolve
+
+    def hole(
         self,
-        диаметр: float,
+        diameter: float | None = None,
+        depth: float | None = None,
+        plane: str = "XY",
+        offset: float = 0.0,
+        on_face: str | None = None,
+        face: str = "top",
+        center: Sequence[float] = (0.0, 0.0),
+        cbore_dia: float | None = None,
+        cbore_depth: float | None = None,
+        *,
+        d: float | None = None,
+        on_face_of: str | None = None,
+        counterbore: tuple[float, float] | float | None = None,
+        counterbore_diameter: float | None = None,
+        counterbore_depth: float | None = None,
+        диаметр: float | None = None,
         глубина: float | None = None,
-        плоскость: str = "XY",
-        смещение: float = 0.0,
+        плоскость: str | None = None,
+        смещение: float | None = None,
         на_грани: str | None = None,
-        грань: str = "top",
-        центр: Sequence[float] = (0.0, 0.0),
-        зенковка: float | None = None,
+        грань: str | None = None,
+        центр: Sequence[float] | None = None,
+        зенковка: tuple[float, float] | float | None = None,
         зенковка_глубина: float | None = None,
     ) -> str:
+        actual_d = диаметр if диаметр is not None else (diameter if diameter is not None else d)
+        if actual_d is None:
+            raise ValueError("hole() requires diameter")
+        actual_depth = глубина if глубина is not None else depth
+        actual_plane = плоскость if плоскость is not None else plane
+        actual_offset = смещение if смещение is not None else offset
+        actual_on_face = (
+            на_грани
+            if на_грани is not None
+            else (on_face_of if on_face_of is not None else on_face)
+        )
+        actual_face = грань if грань is not None else face
+        actual_c = центр if центр is not None else center
+
+        cb_d = counterbore_diameter if counterbore_diameter is not None else cbore_dia
+        cb_h = counterbore_depth if counterbore_depth is not None else (
+            зенковка_глубина if зенковка_глубина is not None else cbore_depth
+        )
+        raw_cb = зенковка if зенковка is not None else counterbore
+        if isinstance(raw_cb, (tuple, list)) and len(raw_cb) == 2:
+            cb_d = float(raw_cb[0])
+            cb_h = float(raw_cb[1])
+        elif raw_cb is not None and cb_d is None:
+            cb_d = float(raw_cb)
+
         return self._добавить(
             {
                 "id": self._ид("h"),
                 "op": "feature.hole",
-                "diameter": float(диаметр),
-                "depth": None if глубина is None else float(глубина),
-                "plane": плоскость,
-                "offset": float(смещение),
-                "on_face_of": на_грани,
-                "face": грань,
-                "center": (float(центр[0]), float(центр[1])),
-                "counterbore_diameter": None if зенковка is None else float(зенковка),
-                "counterbore_depth": None if зенковка_глубина is None else float(зенковка_глубина),
+                "diameter": float(actual_d),
+                "depth": None if actual_depth is None else float(actual_depth),
+                "plane": actual_plane,
+                "offset": float(actual_offset),
+                "on_face_of": actual_on_face,
+                "face": actual_face,
+                "center": (float(actual_c[0]), float(actual_c[1])),
+                "counterbore_diameter": None if cb_d is None else float(cb_d),
+                "counterbore_depth": None if cb_h is None else float(cb_h),
             }
         )
 
-    def по_кругу(
+    отверстие = hole
+
+    def circular_pattern(
         self,
-        операция: str,
-        сколько: int,
-        ось: str = "Z",
-        угол: float = 360.0,
+        feature: str | None = None,
+        count: int | None = None,
+        axis: str = "Z",
+        angle: float = 360.0,
+        *,
+        of: str | None = None,
+        operation: str | None = None,
+        операция: str | None = None,
+        сколько: int | None = None,
+        ось: str | None = None,
+        угол: float | None = None,
     ) -> str:
+        op_id = (
+            операция
+            if операция is not None
+            else (of if of is not None else (operation if operation is not None else feature))
+        )
+        cnt = сколько if сколько is not None else count
+        actual_axis = ось if ось is not None else axis
+        actual_angle = угол if угол is not None else angle
+        if op_id is None or cnt is None:
+            raise ValueError("circular_pattern() requires feature and count")
         return self._добавить(
             {
                 "id": self._ид("pc"),
                 "op": "feature.pattern.circular",
-                "of": операция,
-                "count": int(сколько),
-                "axis": ось,
-                "angle": float(угол),
+                "of": op_id,
+                "count": int(cnt),
+                "axis": actual_axis,
+                "angle": float(actual_angle),
             }
         )
 
-    def по_сетке(
+    pattern_circular = circular_pattern
+    по_кругу = circular_pattern
+
+    def linear_pattern(
         self,
-        операция: str,
-        сколько: int,
-        шаг: float,
-        ось: str = "X",
-        сколько2: int = 1,
-        шаг2: float = 0.0,
-        ось2: str = "Y",
+        feature: str | None = None,
+        count: int | None = None,
+        step: float | None = None,
+        axis: str = "X",
+        count2: int = 1,
+        step2: float = 0.0,
+        axis2: str = "Y",
+        *,
+        of: str | None = None,
+        operation: str | None = None,
+        операция: str | None = None,
+        сколько: int | None = None,
+        шаг: float | None = None,
+        ось: str | None = None,
+        сколько2: int | None = None,
+        шаг2: float | None = None,
+        ось2: str | None = None,
     ) -> str:
+        op_id = (
+            операция
+            if операция is not None
+            else (of if of is not None else (operation if operation is not None else feature))
+        )
+        cnt1 = сколько if сколько is not None else count
+        st1 = шаг if шаг is not None else step
+        ax1 = ось if ось is not None else axis
+        cnt2 = сколько2 if сколько2 is not None else count2
+        st2 = шаг2 if шаг2 is not None else step2
+        ax2 = ось2 if ось2 is not None else axis2
+        if op_id is None or cnt1 is None or st1 is None:
+            raise ValueError("linear_pattern() requires feature, count, and step")
         return self._добавить(
             {
                 "id": self._ид("pl"),
                 "op": "feature.pattern.linear",
-                "of": операция,
-                "count": int(сколько),
-                "step": float(шаг),
-                "axis": ось,
-                "count2": int(сколько2),
-                "step2": float(шаг2),
-                "axis2": ось2,
+                "of": op_id,
+                "count": int(cnt1),
+                "step": float(st1),
+                "axis": ax1,
+                "count2": int(cnt2),
+                "step2": float(st2),
+                "axis2": ax2,
             }
         )
 
-    def зеркалить(self, операция: str, плоскость: str = "YZ") -> str:
+    pattern_linear = linear_pattern
+    grid_pattern = linear_pattern
+    по_сетке = linear_pattern
+
+    def mirror(
+        self,
+        feature: str | None = None,
+        plane: str = "YZ",
+        *,
+        of: str | None = None,
+        operation: str | None = None,
+        операция: str | None = None,
+        плоскость: str | None = None,
+    ) -> str:
+        op_id = (
+            операция
+            if операция is not None
+            else (of if of is not None else (operation if operation is not None else feature))
+        )
+        actual_plane = плоскость if плоскость is not None else plane
+        if op_id is None:
+            raise ValueError("mirror() requires feature")
         return self._добавить(
             {
                 "id": self._ид("mi"),
                 "op": "feature.mirror",
-                "of": операция,
-                "plane": плоскость,
+                "of": op_id,
+                "plane": actual_plane,
             }
         )
 
-    def скруглить(self, операция: str, радиус: float, где: str = "all") -> str:
+    зеркалить = mirror
+
+    def fillet(
+        self,
+        feature: str | None = None,
+        radius: float | None = None,
+        where: str = "all",
+        *,
+        r: float | None = None,
+        of: str | None = None,
+        operation: str | None = None,
+        face: str | None = None,
+        операция: str | None = None,
+        радиус: float | None = None,
+        где: str | None = None,
+    ) -> str:
+        op_id = (
+            операция
+            if операция is not None
+            else (of if of is not None else (operation if operation is not None else feature))
+        )
+        actual_r = радиус if радиус is not None else (r if r is not None else radius)
+        actual_where = где if где is not None else (face if face is not None else where)
+        if op_id is None or actual_r is None:
+            raise ValueError("fillet() requires feature and radius")
         return self._добавить(
             {
                 "id": self._ид("fl"),
                 "op": "feature.fillet",
-                "edges": {"of": операция, "where": где},
-                "radius": float(радиус),
+                "edges": {"of": op_id, "where": actual_where},
+                "radius": float(actual_r),
             }
         )
 
-    def фаска(
+    скруглить = fillet
+
+    def chamfer(
         self,
-        операция: str,
-        катет: float,
-        где: str = "all",
-        угол: float = 45.0,
+        feature: str | None = None,
+        distance: float | None = None,
+        where: str = "all",
+        angle: float = 45.0,
+        *,
+        size: float | None = None,
+        length: float | None = None,
+        d: float | None = None,
+        of: str | None = None,
+        operation: str | None = None,
+        face: str | None = None,
+        операция: str | None = None,
+        катет: float | None = None,
+        где: str | None = None,
+        угол: float | None = None,
     ) -> str:
+        op_id = (
+            операция
+            if операция is not None
+            else (of if of is not None else (operation if operation is not None else feature))
+        )
+        actual_dist = (
+            катет
+            if катет is not None
+            else (
+                distance
+                if distance is not None
+                else (size if size is not None else (length if length is not None else d))
+            )
+        )
+        actual_where = где if где is not None else (face if face is not None else where)
+        actual_angle = угол if угол is not None else angle
+        if op_id is None or actual_dist is None:
+            raise ValueError("chamfer() requires feature and distance")
         return self._добавить(
             {
                 "id": self._ид("ch"),
                 "op": "feature.chamfer",
-                "edges": {"of": операция, "where": где},
-                "distance": float(катет),
-                "angle": float(угол),
+                "edges": {"of": op_id, "where": actual_where},
+                "distance": float(actual_dist),
+                "angle": float(actual_angle),
             }
         )
 
-    def оболочка(
+    фаска = chamfer
+
+    def shell(
         self,
-        толщина: float,
+        thickness: float | None = None,
+        feature: str | None = None,
+        where: str = "top",
+        *,
+        of: str | None = None,
+        operation: str | None = None,
+        face: str | None = None,
+        толщина: float | None = None,
         операция: str | None = None,
-        где: str = "top",
+        где: str | None = None,
     ) -> str:
-        faces = None if операция is None else {"of": операция, "where": где}
+        actual_t = толщина if толщина is not None else thickness
+        op_id = (
+            операция
+            if операция is not None
+            else (of if of is not None else (operation if operation is not None else feature))
+        )
+        actual_where = где if где is not None else (face if face is not None else where)
+        if actual_t is None:
+            raise ValueError("shell() requires thickness")
+        faces = None if op_id is None else {"of": op_id, "where": actual_where}
         return self._добавить(
             {
                 "id": self._ид("sh"),
                 "op": "feature.shell",
-                "thickness": float(толщина),
+                "thickness": float(actual_t),
                 "open_faces": faces,
             }
         )
 
-    def ребро(self, эскиз: str, толщина: float, симметрично: bool = True) -> str:
+    оболочка = shell
+
+    def rib(
+        self,
+        sketch: str | None = None,
+        thickness: float | None = None,
+        symmetric: bool = True,
+        *,
+        эскиз: str | None = None,
+        толщина: float | None = None,
+        симметрично: bool | None = None,
+    ) -> str:
+        sk = эскиз if эскиз is not None else sketch
+        actual_t = толщина if толщина is not None else thickness
+        actual_sym = симметрично if симметрично is not None else symmetric
+        if sk is None or actual_t is None:
+            raise ValueError("rib() requires sketch and thickness")
         return self._добавить(
             {
                 "id": self._ид("rb"),
                 "op": "feature.rib",
-                "sketch": эскиз,
-                "thickness": float(толщина),
-                "symmetric": bool(симметрично),
+                "sketch": sk,
+                "thickness": float(actual_t),
+                "symmetric": bool(actual_sym),
             }
         )
 
-    def перестроить(self) -> str:
+    ребро = rib
+
+    def rebuild(self) -> str:
         return self._добавить({"id": self._ид("rb"), "op": "document.rebuild"})
 
-    def сохранить(self, имя_файла: str) -> str:
-        self._файл = str(имя_файла)
+    перестроить = rebuild
+
+    def save(
+        self,
+        filename: str | None = None,
+        *,
+        file: str | None = None,
+        path: str | None = None,
+        имя_файла: str | None = None,
+    ) -> str:
+        actual_file = (
+            имя_файла
+            if имя_файла is not None
+            else (filename if filename is not None else (file if file is not None else path))
+        )
+        if not actual_file:
+            raise ValueError("save() requires filename")
+        self._файл = str(actual_file)
         return self._добавить(
             {
                 "id": self._ид("save"),
@@ -389,42 +802,79 @@ class Деталь:
             }
         )
 
-    def ждём(
+    сохранить = save
+
+    def expect(
         self,
+        bbox: Sequence[float] | None = None,
+        volume: float | None = None,
+        bodies: int | None = 1,
+        internal: Iterable[float] = (),
+        tol: float = 0.01,
+        *,
+        size: Sequence[float] | None = None,
+        size_mm: Sequence[float] | None = None,
+        volume_mm3: float | None = None,
+        tolerance: float | None = None,
         габарит: Sequence[float] | None = None,
         объём: float | None = None,
-        тел: int | None = 1,
-        внутри: Iterable[float] = (),
-        допуск: float = 0.01,
+        объем: float | None = None,
+        тел: int | None = None,
+        внутри: Iterable[float] | None = None,
+        допуск: float | None = None,
     ) -> None:
-        exp: dict[str, Any] = {"tol_rel": float(допуск)}
-        if габарит is not None:
-            exp["size_mm"] = tuple(float(v) for v in габарит)
-        if объём is not None:
-            exp["volume_mm3"] = float(объём)
-        if тел is not None:
-            exp["bodies"] = int(тел)
-        internal = tuple(float(v) for v in внутри)
-        if internal:
-            exp["internal_mm"] = internal
+        actual_tol = допуск if допуск is not None else (tolerance if tolerance is not None else tol)
+        actual_bbox = (
+            габарит
+            if габарит is not None
+            else (bbox if bbox is not None else (size if size is not None else size_mm))
+        )
+        actual_vol = (
+            объём
+            if объём is not None
+            else (объем if объем is not None else (volume if volume is not None else volume_mm3))
+        )
+        actual_bodies = тел if тел is not None else bodies
+        actual_internal = внутри if внутри is not None else internal
+
+        exp: dict[str, Any] = {"tol_rel": float(actual_tol)}
+        if actual_bbox is not None:
+            exp["size_mm"] = tuple(float(v) for v in actual_bbox)
+        if actual_vol is not None:
+            exp["volume_mm3"] = float(actual_vol)
+        if actual_bodies is not None:
+            exp["bodies"] = int(actual_bodies)
+        int_tuple = tuple(float(v) for v in actual_internal)
+        if int_tuple:
+            exp["internal_mm"] = int_tuple
         self._ждём = exp
 
-    def план(self) -> dict[str, Any]:
+    ждём = expect
+    ждем = expect
+
+    def to_plan(self) -> dict[str, Any]:
         return {
             "plan_version": "1.0",
-            "title": self.название[:200],
+            "title": self.name[:200],
             "ops": self._операции,
             "expect": self._ждём or None,
         }
 
+    план = to_plan
 
-class Сборка:
-    """Строящийся план 3D-сборки (.a3d) из деталей (.m3d)."""
 
-    def __init__(self, название: str = "Сборка") -> None:
-        self.название = название
+Деталь = Part
+
+
+class Assembly:
+    """Parametric 3D assembly builder (.a3d) from 3D parts (.m3d)."""
+
+    def __init__(self, name: str = "Assembly", название: str | None = None) -> None:
+        actual_name = название if название is not None else name
+        self.name = actual_name
+        self.название = actual_name
         self._операции: list[dict[str, Any]] = [
-            {"id": "asm_doc", "op": "assembly.new", "name": название[:120]}
+            {"id": "asm_doc", "op": "assembly.new", "name": actual_name[:120]}
         ]
         self._счёт = 0
         self._ждём: dict[str, Any] = {}
@@ -432,36 +882,51 @@ class Сборка:
         if _ACTIVE_REGISTRY is not None:
             _ACTIVE_REGISTRY.append(self)
 
-    def _ид(self, префикс: str) -> str:
+    def _ид(self, prefix: str) -> str:
         self._счёт += 1
-        return f"{префикс}{self._счёт}"
+        return f"{prefix}{self._счёт}"
 
-    def _добавить(self, операция: dict[str, Any]) -> str:
-        self._операции.append(операция)
-        return операция["id"]
+    def _добавить(self, op_dict: dict[str, Any]) -> str:
+        self._операции.append(op_dict)
+        return op_dict["id"]
 
-    def вставить(
+    def add(
         self,
-        деталь_или_файл: str | Деталь,
+        part: str | Part | None = None,
         x: float = 0.0,
         y: float = 0.0,
         z: float = 0.0,
         rx: float = 0.0,
         ry: float = 0.0,
         rz: float = 0.0,
-        зафиксировать: bool = False,
-        внешняя: bool = True,
+        fixed: bool = False,
+        external: bool = True,
+        *,
+        file: str | Part | None = None,
+        деталь_или_файл: str | Part | None = None,
+        зафиксировать: bool | None = None,
+        внешняя: bool | None = None,
     ) -> str:
-        if isinstance(деталь_или_файл, Деталь):
-            if not деталь_или_файл._файл:
+        target = (
+            деталь_или_файл
+            if деталь_или_файл is not None
+            else (file if file is not None else part)
+        )
+        if target is None:
+            raise ValueError("add() requires a Part object or .m3d filename")
+        actual_fixed = зафиксировать if зафиксировать is not None else fixed
+        actual_ext = внешняя if внешняя is not None else external
+
+        if isinstance(target, Part):
+            if not target._файл:
                 safe_name = "".join(
                     ch if ch.isalnum() or ch in ("_", "-") else "_"
-                    for ch in деталь_или_файл.название
+                    for ch in target.name
                 ).strip("_") or "part"
-                деталь_или_файл.сохранить(f"{safe_name}_{self._счёт + 1}.m3d")
-            filename = деталь_или_файл._файл or "part.m3d"
+                target.save(f"{safe_name}_{self._счёт + 1}.m3d")
+            filename = target._файл or "part.m3d"
         else:
-            filename = str(деталь_или_файл)
+            filename = str(target)
 
         return self._добавить(
             {
@@ -474,18 +939,36 @@ class Сборка:
                 "rx": float(rx),
                 "ry": float(ry),
                 "rz": float(rz),
-                "fixed": bool(зафиксировать),
-                "external": bool(внешняя),
+                "fixed": bool(actual_fixed),
+                "external": bool(actual_ext),
             }
         )
 
-    add_part = вставить
+    add_part = add
+    insert = add
+    вставить = add
 
-    def перестроить(self) -> str:
+    def rebuild(self) -> str:
         return self._добавить({"id": self._ид("rb"), "op": "document.rebuild"})
 
-    def сохранить(self, имя_файла: str) -> str:
-        self._файл = str(имя_файла)
+    перестроить = rebuild
+
+    def save(
+        self,
+        filename: str | None = None,
+        *,
+        file: str | None = None,
+        path: str | None = None,
+        имя_файла: str | None = None,
+    ) -> str:
+        actual_file = (
+            имя_файла
+            if имя_файла is not None
+            else (filename if filename is not None else (file if file is not None else path))
+        )
+        if not actual_file:
+            raise ValueError("save() requires filename")
+        self._файл = str(actual_file)
         return self._добавить(
             {
                 "id": self._ид("save"),
@@ -494,82 +977,142 @@ class Сборка:
             }
         )
 
-    def ждём(
+    сохранить = save
+
+    def expect(
         self,
+        bbox: Sequence[float] | None = None,
+        volume: float | None = None,
+        parts: int | None = None,
+        bodies: int | None = None,
+        tol: float = 0.01,
+        *,
+        size: Sequence[float] | None = None,
+        components: int | None = None,
+        tolerance: float | None = None,
         габарит: Sequence[float] | None = None,
         объём: float | None = None,
+        объем: float | None = None,
         деталей: int | None = None,
         тел: int | None = None,
-        допуск: float = 0.01,
+        допуск: float | None = None,
     ) -> None:
-        exp: dict[str, Any] = {"tol_rel": float(допуск)}
-        if габарит is not None:
-            exp["size_mm"] = tuple(float(v) for v in габарит)
-        if объём is not None:
-            exp["volume_mm3"] = float(объём)
-        count = деталей if деталей is not None else тел
+        actual_tol = допуск if допуск is not None else (tolerance if tolerance is not None else tol)
+        actual_bbox = габарит if габарит is not None else (bbox if bbox is not None else size)
+        actual_vol = объём if объём is not None else (объем if объем is not None else volume)
+        count = (
+            деталей
+            if деталей is not None
+            else (
+                parts
+                if parts is not None
+                else (components if components is not None else (тел if тел is not None else bodies))
+            )
+        )
+        exp: dict[str, Any] = {"tol_rel": float(actual_tol)}
+        if actual_bbox is not None:
+            exp["size_mm"] = tuple(float(v) for v in actual_bbox)
+        if actual_vol is not None:
+            exp["volume_mm3"] = float(actual_vol)
         if count is not None:
             exp["bodies"] = int(count)
         self._ждём = exp
 
-    def план(self) -> dict[str, Any]:
+    ждём = expect
+    ждем = expect
+
+    def to_plan(self) -> dict[str, Any]:
         return {
             "plan_version": "1.0",
-            "title": self.название[:200],
+            "title": self.name[:200],
             "ops": self._операции,
             "expect": self._ждём or None,
         }
 
+    план = to_plan
 
-# ── Вспомогательные геометрические функции ───────────────────────────────────
+
+Сборка = Assembly
 
 
-def точки_по_кругу(
-    сколько: int, диаметр: float, начало: float = 0.0
+# ── Geometric & ISO Fastener Helper Functions ────────────────────────────────
+
+
+def bolt_circle(
+    count: int | None = None,
+    diameter: float | None = None,
+    start_angle: float = 0.0,
+    *,
+    сколько: int | None = None,
+    диаметр: float | None = None,
+    начало: float | None = None,
 ) -> list[tuple[float, float]]:
-    """Координаты центров отверстий на делительной/болтовой окружности."""
-    r = диаметр / 2
-    step = 360.0 / сколько
+    """Coordinates (x, y) of hole centers on a bolt circle."""
+    cnt = сколько if сколько is not None else count
+    dia = диаметр if диаметр is not None else diameter
+    a0 = начало if начало is not None else start_angle
+    if cnt is None or dia is None:
+        raise ValueError("bolt_circle() requires count and diameter")
+    r = float(dia) / 2.0
+    step = 360.0 / int(cnt)
     return [
         (
-            r * math.cos(math.radians(начало + step * i)),
-            r * math.sin(math.radians(начало + step * i)),
+            r * math.cos(math.radians(float(a0) + step * i)),
+            r * math.sin(math.radians(float(a0) + step * i)),
         )
-        for i in range(сколько)
+        for i in range(int(cnt))
     ]
 
 
-def эвольвента(
-    модуль: float,
-    зубьев: int,
-    угол_зацепления: float = 20.0,
-    точек_на_зуб: int = 8,
+circle_points = bolt_circle
+точки_по_кругу = bolt_circle
+
+
+def involute_gear(
+    module: float | None = None,
+    teeth: int | None = None,
+    pressure_angle: float = 20.0,
+    points_per_tooth: int = 8,
+    *,
+    m: float | None = None,
+    z: int | None = None,
+    модуль: float | None = None,
+    зубьев: int | None = None,
+    угол_зацепления: float | None = None,
+    точек_на_зуб: int | None = None,
 ) -> list[tuple[float, float]]:
-    """Замкнутый профиль прямозубого эвольвентного зубчатого колеса по модулю m и числу зубьев z."""
-    if зубьев < 6:
-        raise ValueError("Число зубьев должно быть не меньше 6")
-    m = float(модуль)
-    alpha = math.radians(угол_зацепления)
-    r_pitch = m * зубьев / 2
+    """Closed 2D involute spur gear profile points (x, y) for given module m and tooth count z."""
+    mod = модуль if модуль is not None else (module if module is not None else m)
+    z_cnt = зубьев if зубьев is not None else (teeth if teeth is not None else z)
+    pa = угол_зацепления if угол_зацепления is not None else pressure_angle
+    ppt = точек_на_зуб if точек_на_зуб is not None else points_per_tooth
+    if mod is None or z_cnt is None:
+        raise ValueError("involute_gear() requires module and teeth")
+    z_int = int(z_cnt)
+    if z_int < 6:
+        raise ValueError("teeth count must be at least 6")
+    m_val = float(mod)
+    alpha = math.radians(float(pa))
+    r_pitch = m_val * z_int / 2.0
     r_base = r_pitch * math.cos(alpha)
-    r_tip = r_pitch + m
-    r_root = r_pitch - 1.25 * m
+    r_tip = r_pitch + m_val
+    r_root = r_pitch - 1.25 * m_val
 
     def inv_angle(r: float) -> float:
         if r <= r_base:
             return 0.0
-        k = math.sqrt((r / r_base) ** 2 - 1)
+        k = math.sqrt((r / r_base) ** 2 - 1.0)
         return k - math.atan(k)
 
-    half_tooth = math.pi / (2 * зубьев) + inv_angle(r_pitch)
-    step = 2 * math.pi / зубьев
+    half_tooth = math.pi / (2.0 * z_int) + inv_angle(r_pitch)
+    step = 2.0 * math.pi / z_int
 
     pts: list[tuple[float, float]] = []
-    for tooth in range(зубьев):
+    for tooth in range(z_int):
         center = tooth * step
         radii = [
-            r_base + (r_tip - r_base) * i / (точек_на_зуб - 1)
-            for i in range(точек_на_зуб)
+            r_base + (r_tip - r_base) * i / (int(ppt) - 1)
+            for i in range(int(ppt))
         ]
         for r in radii:
             ang = center - half_tooth + inv_angle(r)
@@ -577,12 +1120,39 @@ def эвольвента(
         for r in reversed(radii):
             ang = center + half_tooth - inv_angle(r)
             pts.append((r * math.cos(ang), r * math.sin(ang)))
-        mid = center + step / 2
+        mid = center + step / 2.0
         pts.append((r_root * math.cos(mid), r_root * math.sin(mid)))
     return pts
 
 
-# ── Безопасная AST-песочница для запуска параметрических скриптов ────────────
+involute = involute_gear
+эвольвента = involute_gear
+
+# English aliases for ISO metric fastener & engineering standard helpers
+clearance_hole = зазор
+clearance = зазор
+tap_drill = под_резьбу
+thread_drill = под_резьбу
+counterbore = зенковка
+cbore = зенковка
+countersink = потай
+csink = потай
+hex_width = под_ключ
+wrench_size = под_ключ
+boss_dia = бобышка
+boss = бобышка
+nominal_dia = номинал
+thread_spec = резьба
+preferred_number = ближайшее_предпочтительное
+nearest_preferred = ближайшее_предпочтительное
+min_wall = минимальная_стенка
+corner_fillet = скругление_угла
+edge_chamfer = притупление_кромки
+rib_thickness = ребро
+draft_angle = уклон
+
+
+# ── Safe AST Sandbox for Parametric Scripts ──────────────────────────────────
 
 _ALLOWED_IMPORTS = frozenset({"math", "cmath", "itertools", "functools", "statistics", "random", "decimal", "fractions"})
 _FORBIDDEN_NAMES = frozenset({
@@ -594,7 +1164,7 @@ _FORBIDDEN_NAMES = frozenset({
 
 def validate_script_ast(source: str) -> None:
     if len(source) > 65536:
-        raise ValueError("Скрипт превышает допустимый размер (64 КБ)")
+        raise ValueError("Script exceeds maximum size (64 KB)")
     tree = ast.parse(source)
     for node in ast.walk(tree):
         if isinstance(node, (ast.Import, ast.ImportFrom)):
@@ -605,16 +1175,16 @@ def validate_script_ast(source: str) -> None:
             )
             bad = [n for n in names if n not in _ALLOWED_IMPORTS]
             if bad:
-                raise ValueError(f"Импорт {', '.join(bad)} запрещён. Доступны: {', '.join(sorted(_ALLOWED_IMPORTS))}")
+                raise ValueError(f"Import {', '.join(bad)} is forbidden. Allowed: {', '.join(sorted(_ALLOWED_IMPORTS))}")
         elif isinstance(node, ast.Attribute):
             if node.attr.startswith("__") and node.attr.endswith("__"):
-                raise ValueError(f"Обращение к служебному атрибуту {node.attr} запрещено")
+                raise ValueError(f"Access to dunder attribute {node.attr} is forbidden")
         elif isinstance(node, ast.Name) and node.id in _FORBIDDEN_NAMES:
-            raise ValueError(f"Использование {node.id} в скрипте запрещено")
+            raise ValueError(f"Use of {node.id} in script is forbidden")
 
 
 def compile_script_to_plans(source: str) -> list[Plan]:
-    """Проверить и исполнить параметрический скрипт, вернув список планов (деталей и/или сборок)."""
+    """Validate and execute a parametric script, returning a list of compiled Plan objects (parts and/or assemblies)."""
     global _ACTIVE_REGISTRY
     validate_script_ast(source)
 
@@ -623,7 +1193,7 @@ def compile_script_to_plans(source: str) -> list[Plan]:
     def safe_import(name, globals=None, locals=None, fromlist=(), level=0):
         root = name.split(".")[0]
         if root not in _ALLOWED_IMPORTS:
-            raise ImportError(f"Модуль {root!r} не разрешён в конструкторе деталей")
+            raise ImportError(f"Module {root!r} is not allowed in builder scripts")
         return real_import(name, globals, locals, fromlist, level)
 
     safe_builtins_names = (
@@ -641,12 +1211,39 @@ def compile_script_to_plans(source: str) -> list[Plan]:
     allowed_builtins["None"] = None
 
     namespace: dict[str, Any] = {
-        "Деталь": Деталь,
-        "Part": Деталь,
-        "Сборка": Сборка,
-        "Assembly": Сборка,
-        "точки_по_кругу": точки_по_кругу,
-        "эвольвента": эвольвента,
+        # Primary English API
+        "Part": Part,
+        "Assembly": Assembly,
+        "involute_gear": involute_gear,
+        "involute": involute_gear,
+        "bolt_circle": bolt_circle,
+        "circle_points": bolt_circle,
+        "clearance_hole": clearance_hole,
+        "clearance": clearance_hole,
+        "tap_drill": tap_drill,
+        "thread_drill": tap_drill,
+        "counterbore": counterbore,
+        "cbore": counterbore,
+        "countersink": countersink,
+        "csink": countersink,
+        "hex_width": hex_width,
+        "wrench_size": wrench_size,
+        "boss_dia": boss_dia,
+        "boss": boss_dia,
+        "nominal_dia": nominal_dia,
+        "thread_spec": thread_spec,
+        "preferred_number": preferred_number,
+        "nearest_preferred": preferred_number,
+        "min_wall": min_wall,
+        "corner_fillet": corner_fillet,
+        "edge_chamfer": edge_chamfer,
+        "rib_thickness": rib_thickness,
+        "draft_angle": draft_angle,
+        # Backward-compatible Russian aliases
+        "Деталь": Part,
+        "Сборка": Assembly,
+        "точки_по_кругу": bolt_circle,
+        "эвольвента": involute_gear,
         "номинал": номинал,
         "резьба": резьба,
         "зазор": зазор,
@@ -665,7 +1262,7 @@ def compile_script_to_plans(source: str) -> list[Plan]:
         "__builtins__": allowed_builtins,
     }
 
-    registry: list[Деталь | Сборка] = []
+    registry: list[Part | Assembly] = []
     _ACTIVE_REGISTRY = registry
     try:
         exec(compile(source, "<builder_script>", "exec"), namespace)
@@ -675,25 +1272,26 @@ def compile_script_to_plans(source: str) -> list[Plan]:
     active_objs = [obj for obj in registry if len(obj._операции) > 1]
     if not active_objs:
         fallback = (
-            namespace.get("сборка")
-            or namespace.get("assembly")
-            or namespace.get("деталь")
+            namespace.get("assembly")
+            or namespace.get("asm")
             or namespace.get("part")
-            or next((v for v in namespace.values() if isinstance(v, (Деталь, Сборка))), None)
+            or namespace.get("сборка")
+            or namespace.get("деталь")
+            or next((v for v in namespace.values() if isinstance(v, (Part, Assembly))), None)
         )
         if fallback is not None:
             active_objs = [fallback]
 
     if not active_objs:
         raise ValueError(
-            "Скрипт не создал экземпляр класса Деталь или Сборка "
-            "(например: деталь = Деталь('Шестерня') или сборка = Сборка('Узел'))"
+            "Script did not create any Part or Assembly instance "
+            "(e.g. part = Part('Gear') or asm = Assembly('Gearbox'))"
         )
 
-    return [Plan.model_validate(obj.план()) for obj in active_objs]
+    return [Plan.model_validate(obj.to_plan()) for obj in active_objs]
 
 
 def compile_script_to_plan(source: str) -> Plan:
-    """Проверить и исполнить параметрический скрипт, вернув итоговый объект Plan."""
+    """Validate and execute a parametric script, returning the final Plan object."""
     plans = compile_script_to_plans(source)
     return plans[-1]

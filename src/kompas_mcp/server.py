@@ -410,18 +410,18 @@ TOOLS_SCHEMA = [
     },
     {
         "name": "kompas_run_script",
-        "description": "Выполнить параметрический Python-скрипт на базе классов Деталь и Сборка (поддерживает построение как одиночных деталей, так и мультидетальных 3D-сборок .a3d, эвольвента(), точки_по_кругу(), зазор(), под_резьбу(), зенковка(), фаски, скругления, массивы).",
+        "description": "Execute a parametric Python script using Part and Assembly classes (builds single 3D parts .m3d and multi-part 3D assemblies .a3d; includes involute_gear(), bolt_circle(), clearance_hole(), tap_drill(), counterbore(), fillets, chamfers, patterns).",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "script": {
                     "type": "string",
-                    "description": "Python-код, создающий объекты `Деталь('Название')` и/или `Сборка('Название')`",
+                    "description": "Python code using `Part('Name')` and/or `Assembly('Name')`",
                 },
                 "task": {
                     "type": "string",
                     "default": "",
-                    "description": "Исходный текст задания для независимой сверки габаритов",
+                    "description": "Brief task summary for dimension verification",
                 },
             },
             "required": ["script"],
