@@ -3,7 +3,7 @@
 [![Python](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/)
 [![KOMPAS-3D](https://img.shields.io/badge/KOMPAS--3D-v21--v25-red.svg)](https://ascon.ru/products/kompas-3d/)
 [![Protocol](https://img.shields.io/badge/MCP-Model%20Context%20Protocol-green.svg)](https://modelcontextprotocol.io/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![License: Proprietary](https://img.shields.io/badge/License-Proprietary%20%2F%20All%20Rights%20Reserved-red.svg)](LICENSE)
 
 Полнофункциональный локальный MCP-сервер для прямого управления и 3D-моделирования в **КОМПАС-3D** (v21–v25) через протокол **Model Context Protocol (MCP)**.
 
@@ -345,5 +345,6 @@ asm.expect(parts=3)
 
 ## 📄 Лицензия
 
-Проект распространяется под открытой лицензией [MIT](LICENSE).
-Разработано для сообщества инженеров и разработчиков генеративного CAD/CAM моделирования.
+**Проприетарная закрытая лицензия (All Rights Reserved).**  
+Все права защищены. Любое копирование, распространение, зеркалирование, модификация, декомпиляция или коммерческое использование данного программного обеспечения и документации без предварительного письменного разрешения правообладателя строго запрещены.  
+Подробные условия и ограничения приведены в файле [LICENSE](LICENSE).

@@ -1,21 +1,21 @@
-MIT License
+PROPRIETARY AND CONFIDENTIAL LICENSE
+ALL RIGHTS RESERVED
 
-Copyright (c) 2026 Developer
+Copyright (c) 2026 amirkotik. All Rights Reserved.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+THIS SOFTWARE AND ACCOMPANYING DOCUMENTATION ARE THE PROPRIETARY PROPERTY OF THE COPYRIGHT HOLDER AND ARE PROTECTED UNDER APPLICABLE COPYRIGHT LAWS, TRADE SECRET LAWS, AND INTERNATIONAL COPYRIGHT TREATIES.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+1. PROHIBITED ACTIONS
+Any of the following acts without the prior express written authorization of the copyright holder is STRICTLY FORBIDDEN:
+  a. Copying, duplicating, reproducing, or mirroring the software or any portion thereof in any format or medium;
+  b. Distributing, publishing, transferring, assigning, broadcasting, or disseminating the software or any derivative works to any third party;
+  c. Modifying, adapting, altering, translating, enhancing, or creating derivative works based on the software;
+  d. Reverse engineering, decompiling, disassembling, decoding, or otherwise attempting to extract or reconstruct the source code, trade secrets, or underlying structure;
+  e. Sublicensing, renting, leasing, selling, reselling, loaning, or exploiting the software for commercial, educational, or training purposes;
+  f. Removing, altering, or obscuring any copyright notice, trademark, disclaimer, or other proprietary legends affixed to or contained within the software.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+2. NO IMPLIED RIGHTS
+No license, grant, title, or interest, whether express or implied, is conveyed to any person or entity. Access to this repository does not constitute permission for use, replication, or deployment outside authorized personal review.
+
+3. DISCLAIMER OF WARRANTY
+THIS SOFTWARE IS PROVIDED "AS IS" WITHOUT WARRANTY OF ANY KIND, EITHER EXPRESSED OR IMPLIED, INCLUDING BUT NOT LIMITED TO WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, TITLE, OR NON-INFRINGEMENT. IN NO EVENT SHALL THE AUTHOR OR COPYRIGHT HOLDER BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES WHATSOEVER ARISING OUT OF OR IN CONNECTION WITH THE USE OR INABILITY TO USE THIS SOFTWARE.
