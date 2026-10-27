@@ -17,11 +17,13 @@
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import queue
 import socket
 import sys
 import threading
+import urllib.parse
 import urllib.request
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -29,9 +31,20 @@ if hasattr(sys.stdout, "reconfigure"):
 if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
-BASE_URL = "http://10.211.55.9:8000"
-HOST_IP = "10.211.55.9"
-HOST_PORT = 8000
+BASE_URL = os.environ.get("KOMPAS_MCP_URL", "http://10.211.55.9:8000")
+_parsed = urllib.parse.urlparse(BASE_URL)
+HOST_IP = _parsed.hostname or "10.211.55.9"
+HOST_PORT = _parsed.port or 8000
+
+
+def set_base_url(url: str):
+    global BASE_URL, HOST_IP, HOST_PORT
+    if not url.startswith("http://") and not url.startswith("https://"):
+        url = "http://" + url
+    BASE_URL = url.rstrip("/")
+    parsed = urllib.parse.urlparse(BASE_URL)
+    HOST_IP = parsed.hostname or "10.211.55.9"
+    HOST_PORT = parsed.port or 8000
 
 TOOLS_SCHEMA = [
     {
@@ -328,34 +341,40 @@ def run_mcp_proxy():
 
 
 def main():
-    if len(sys.argv) < 2 or sys.argv[1] in ("mcp", "--url"):
+    args = list(sys.argv[1:])
+    if "--url" in args:
+        idx = args.index("--url")
+        if idx + 1 < len(args):
+            set_base_url(args[idx + 1])
+            args.pop(idx + 1)
+        args.pop(idx)
+
+    if not args or args[0] == "mcp":
         run_mcp_proxy()
         return
 
-    cmd = sys.argv[1]
-    if cmd == "mcp":
-        run_mcp_proxy()
-    elif cmd == "status":
+    cmd = args[0]
+    if cmd == "status":
         print(call_remote_tool("kompas_status", {}))
     elif cmd == "measure":
         print(call_remote_tool("kompas_measure", {}))
     elif cmd == "save":
-        filename = sys.argv[2] if len(sys.argv) > 2 else "part.m3d"
+        filename = args[1] if len(args) > 1 else "part.m3d"
         print(call_remote_tool("kompas_save", {"filename": filename}))
     elif cmd == "text":
-        desc = " ".join(sys.argv[2:])
+        desc = " ".join(args[1:])
         print(call_remote_tool("kompas_build_from_text", {"description": desc}))
     elif cmd == "run":
-        script_path = pathlib.Path(sys.argv[2])
+        script_path = pathlib.Path(args[1])
         script_code = script_path.read_text(encoding="utf-8")
-        task = " ".join(sys.argv[3:]) if len(sys.argv) > 3 else ""
+        task = " ".join(args[2:]) if len(args) > 2 else ""
         print(call_remote_tool("kompas_run_script", {"script": script_code, "task": task}))
     elif cmd == "plan":
-        plan_path = pathlib.Path(sys.argv[2])
+        plan_path = pathlib.Path(args[1])
         plan_data = json.loads(plan_path.read_text(encoding="utf-8"))
         print(call_remote_tool("kompas_execute_plan", {"plan": plan_data}))
     elif cmd == "assemble":
-        asm_path = pathlib.Path(sys.argv[2])
+        asm_path = pathlib.Path(args[1])
         asm_data = json.loads(asm_path.read_text(encoding="utf-8"))
         print(call_remote_tool("kompas_build_assembly", asm_data))
     else:
