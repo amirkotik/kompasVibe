@@ -28,7 +28,7 @@ if hasattr(sys.stderr, "reconfigure"):
 
 from .builder import compile_script_to_plan, compile_script_to_plans
 from .driver import KompasDriver
-from .editing import ModelEditor
+from .native_editing import NativeModelEditor as ModelEditor
 from .editing_tools import EDITING_TOOLS_SCHEMA
 from .executor import execute
 from .planner import plan_from_text, расхождения_с_заданием
@@ -58,9 +58,9 @@ def get_model_editor() -> ModelEditor:
     return _model_editor
 
 
-def tool_kompas_inspect_model(filename: str = "") -> str:
+def tool_kompas_inspect_model(filename: str = "", include_geometry: bool = False, include_topology: bool = False, interfaces: list[str] | None = None) -> str:
     try:
-        result = get_model_editor().inspect(filename)
+        result = get_model_editor().inspect(filename, include_geometry=include_geometry, include_topology=include_topology, interfaces=interfaces)
     except Exception as exc:
         result = {"status": "error", "error": str(exc)}
     return json.dumps(result, ensure_ascii=False)
@@ -72,6 +72,22 @@ def tool_kompas_edit_extrusion(**arguments) -> str:
     except Exception as exc:
         result = {"status": "error", "error": str(exc)}
     return json.dumps(result, ensure_ascii=False)
+
+
+def tool_kompas_edit_model(**arguments) -> str:
+    try:
+        result = get_model_editor().edit_model(**arguments)
+    except Exception as exc:
+        result = {"status": "error", "error": str(exc)}
+    return json.dumps(result, ensure_ascii=False)
+
+
+def tool_kompas_list_interfaces(query: str = "") -> str:
+    try:
+        result = get_model_editor().list_interfaces(query)
+    except Exception as exc:
+        result = {"status":"error", "error":str(exc)}
+    return json.dumps(result,ensure_ascii=False)
 
 
 # ── Выделенный рабочий поток COM (STA) ────────────────────────────────────────
@@ -172,6 +188,10 @@ def tool_kompas_execute_plan(plan: dict[str, Any], task: str = "") -> str:
 def tool_kompas_run_script(script: str, task: str = "") -> str:
     try:
         plans = compile_script_to_plans(script)
+        if any(plan.edit_target for plan in plans):
+            if len(plans) != 1:
+                raise ValueError("Редактирование текущего документа выполняется одним планом без создания других документов")
+            return json.dumps(get_model_editor().extend_plan(plans[0]), ensure_ascii=False)
         driver = get_driver()
         reports: list[str] = []
 
@@ -439,7 +459,7 @@ TOOLS_SCHEMA = [
     },
     {
         "name": "kompas_run_script",
-        "description": "Execute a parametric Python script using Part and Assembly classes (builds single 3D parts .m3d and multi-part 3D assemblies .a3d; includes involute_gear(), bolt_circle(), clearance_hole(), tap_drill(), counterbore(), fillets, chamfers, patterns).",
+        "description": "Execute the Part/Assembly DSL. For corrections or additions to an existing model, FIRST inspect it and use Part.current(target_id) or Assembly.current(target_id): operations are appended to the SAME document with checked rollback and no automatic save. Use ordinary Part/Assembly constructors only when asked to create a new model.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -500,6 +520,10 @@ def _dispatch_tool_impl(name: str, arguments: dict[str, Any]) -> str:
             return tool_kompas_inspect_model(**arguments)
         elif name == "kompas_edit_extrusion":
             return tool_kompas_edit_extrusion(**arguments)
+        elif name == "kompas_edit_model":
+            return tool_kompas_edit_model(**arguments)
+        elif name == "kompas_list_interfaces":
+            return tool_kompas_list_interfaces(**arguments)
         elif name == "kompas_status":
             return tool_kompas_status()
         elif name == "kompas_new_part":
@@ -522,7 +546,7 @@ def _dispatch_tool_impl(name: str, arguments: dict[str, Any]) -> str:
             return f"Инструмент '{name}' не найден"
     except Exception as exc:
         log.exception("Исключение внутри инструмента %s: %s", name, exc)
-        if name in {"kompas_inspect_model", "kompas_edit_extrusion"}:
+        if name in {"kompas_inspect_model", "kompas_edit_extrusion", "kompas_edit_model", "kompas_list_interfaces"}:
             return json.dumps({"status": "error", "error": str(exc)}, ensure_ascii=False)
         return f"Ошибка при выполнении {name}: {exc}"
 
@@ -564,8 +588,18 @@ def handle_rpc_request(req: dict[str, Any]) -> dict[str, Any] | None:
         tool_args = params.get("arguments", {})
         output_text = dispatch_tool(tool_name, tool_args)
         result = {"content": [{"type": "text", "text": output_text}]}
-        if tool_name in {"kompas_inspect_model", "kompas_edit_extrusion"}:
+        if tool_name in {"kompas_inspect_model", "kompas_edit_extrusion", "kompas_edit_model", "kompas_list_interfaces"}:
             result["isError"] = json.loads(output_text).get("status") != "ok"
+        elif tool_name == "kompas_run_script":
+            if output_text.startswith("Ошибка в скрипте:"):
+                result["isError"] = True
+            elif output_text.startswith("{"):
+                try:
+                    payload = json.loads(output_text)
+                    if "status" in payload:
+                        result["isError"] = payload["status"] != "ok"
+                except ValueError:
+                    pass
         return {
             "jsonrpc": "2.0",
             "id": req_id,

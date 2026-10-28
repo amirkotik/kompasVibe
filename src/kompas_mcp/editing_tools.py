@@ -4,17 +4,22 @@ EDITING_TOOLS_SCHEMA = [
     {
         "name": "kompas_inspect_model",
         "description": (
-            "Inspect an existing .m3d part without creating a replacement. "
+            "Inspect an existing .m3d part or .a3d assembly without creating a replacement. "
             "With filename, open that file in Windows; otherwise inspect the active part. "
-            "Returns measured geometry, the feature tree, parameters, and temporary feature_id values for editing."
+            "Returns measurements, the feature tree, and targets with discovered native editable parameters. "
+            "Use include_geometry for sketch dimensions and interfaces for additional operation interfaces. "
+            "For corrections always inspect and edit the current document instead of constructing a new one."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "filename": {
                     "type": "string", "default": "",
-                    "description": "Existing .m3d filename in the Windows workspace, or an absolute Windows path. Empty: active part.",
+                    "description": "Existing .m3d/.a3d filename in the Windows workspace, or an absolute Windows path. Empty: active model.",
                 },
+                "include_geometry": {"type": "boolean", "default": False, "description": "Include editable sketch geometry (circles, lines, arcs, rectangles, etc.)."},
+                "include_topology": {"type": "boolean", "default": False, "description": "Include face/edge targets (with edge endpoints) for selecting operation references such as fillet/chamfer BaseObjects."},
+                "interfaces": {"type": "array", "maxItems": 12, "items": {"type": "string"}, "description": "Optional API7 interface names for additional operation types; unsupported interfaces are ignored."},
             },
             "additionalProperties": False,
         },
@@ -42,6 +47,37 @@ EDITING_TOOLS_SCHEMA = [
             },
             "required": ["feature_id", "depth", "expected_bbox"],
             "additionalProperties": False,
+        },
+    },
+    {
+        "name": "kompas_list_interfaces",
+        "description": "Search the installed API7 interface catalog by name (e.g. Fillet, Mate, SheetMetal). Pass selected names to kompas_inspect_model.interfaces to discover editable parameters for additional operation types. Does not modify a model.",
+        "inputSchema": {"type":"object", "properties":{"query":{"type":"string","default":"","maxLength":100}}, "additionalProperties":False},
+    },
+    {
+        "name": "kompas_edit_model",
+        "description": (
+            "Apply a checked batch of native parameter changes to the EXISTING model or assembly. "
+            "First inspect it; use target_id and exact parameter keys from targets. "
+            "Supports operation parameters, sketch geometry, variables, exclusion, references and assembly component position/rotation. "
+            "Rebuilds and verifies the whole result, restores prior values on rejection, never creates a replacement document or saves automatically."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "changes": {
+                    "type": "array", "minItems": 1, "maxItems": 200,
+                    "items": {"type": "object", "properties": {
+                        "target_id": {"type": "string"},
+                        "parameters": {"type": "object", "minProperties": 1, "description": "Keys and types must match the inspection catalog. References: {reference:N} or {target_id:ID}. placement.position=[x,y,z] mm; placement.rotation=[rx,ry,rz] degrees."},
+                    }, "required": ["target_id", "parameters"], "additionalProperties": False},
+                },
+                "expected_bbox": {"type": "array", "items": {"type": "number", "exclusiveMinimum": 0}, "minItems": 3, "maxItems": 3},
+                "expected_volume": {"type": "number", "exclusiveMinimum": 0},
+                "expected_bodies": {"type": "integer", "minimum": 1},
+                "expected_parts": {"type": "integer", "minimum": 1},
+            },
+            "required": ["changes", "expected_bbox"], "additionalProperties": False,
         },
     },
 ]

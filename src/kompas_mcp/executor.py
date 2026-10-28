@@ -48,6 +48,8 @@ def _get_kwargs(op) -> dict:
 
 def execute(plan: Plan, driver: KompasDriver, *, measure: bool = True, checkpoint: bool = True) -> Outcome:
     """Применить пакет операций к открытому КОМПАС-3D с контролем ошибок, приёмкой и откатом."""
+    if plan.edit_target:
+        raise ValueError("Existing-document plans require the checked editor via kompas_run_script")
     started = time.monotonic()
     out = Outcome()
 

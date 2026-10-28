@@ -52,6 +52,16 @@ class Part:
         self._счёт += 1
         return f"{prefix}{self._счёт}"
 
+    @classmethod
+    def current(cls, target_id: str):
+        """Collect new operations for the inspected current document."""
+        if not isinstance(target_id, str) or not target_id:
+            raise ValueError("current() requires a target_id from kompas_inspect_model")
+        obj = cls("Current part")
+        obj._операции = [{"id": "current", "op": "document.rebuild"}]
+        obj._editing_target = target_id
+        return obj
+
     def _добавить(self, op_dict: dict[str, Any]) -> str:
         self._операции.append(op_dict)
         return op_dict["id"]
@@ -1097,7 +1107,7 @@ class Part:
     def to_plan(self) -> dict[str, Any]:
         ops = list(self._операции)
         has_save = any(op.get("op") == "document.save" for op in ops)
-        if not has_save and len(ops) > 1:
+        if not has_save and len(ops) > 1 and not getattr(self, "_editing_target", ""):
             safe_name = "".join(
                 ch if ch.isalnum() or ch in ("_", "-") else "_"
                 for ch in self.name
@@ -1114,6 +1124,7 @@ class Part:
         return {
             "plan_version": "1.0",
             "title": self.name[:200],
+            "edit_target": getattr(self, "_editing_target", ""),
             "ops": ops,
             "expect": self._ждём or None,
         }
@@ -1143,6 +1154,16 @@ class Assembly:
     def _ид(self, prefix: str) -> str:
         self._счёт += 1
         return f"{prefix}{self._счёт}"
+
+    @classmethod
+    def current(cls, target_id: str):
+        """Collect additions for the inspected existing assembly."""
+        if not isinstance(target_id, str) or not target_id:
+            raise ValueError("current() requires a target_id from kompas_inspect_model")
+        obj = cls("Current assembly")
+        obj._операции = [{"id": "current", "op": "document.rebuild"}]
+        obj._editing_target = target_id
+        return obj
 
     def _добавить(self, op_dict: dict[str, Any]) -> str:
         self._операции.append(op_dict)
@@ -1310,7 +1331,7 @@ class Assembly:
     def to_plan(self) -> dict[str, Any]:
         ops = list(self._операции)
         has_save = any(op.get("op") == "document.save" for op in ops)
-        if not has_save and len(ops) > 1:
+        if not has_save and len(ops) > 1 and not getattr(self, "_editing_target", ""):
             safe_name = "".join(
                 ch if ch.isalnum() or ch in ("_", "-") else "_"
                 for ch in self.name
@@ -1327,6 +1348,7 @@ class Assembly:
         return {
             "plan_version": "1.0",
             "title": self.name[:200],
+            "edit_target": getattr(self, "_editing_target", ""),
             "ops": ops,
             "expect": self._ждём or None,
         }

@@ -478,11 +478,14 @@ class Plan(BaseModel):
 
     plan_version: str = "1.0"
     title: str = Field(default="", max_length=200)
+    edit_target: str = Field(default="", max_length=200, description="Inspection target anchoring an extension of an existing document.")
     ops: list[Operation] = Field(min_length=1)
     expect: Expectation | None = None
 
     @model_validator(mode="after")
     def _validate_dag(self):
+        if self.edit_target and any(op.op in ("document.new", "assembly.new", "document.save", "document.material") for op in self.ops):
+            raise ValueError("Existing-document plans cannot create/replace/save a document or change its material")
         seen: set[str] = set()
         kinds: dict[str, str] = {}
 

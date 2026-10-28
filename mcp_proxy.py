@@ -123,7 +123,7 @@ TOOLS_SCHEMA = [
     },
     {
         "name": "kompas_run_script",
-        "description": "Execute a parametric Python script using Part and Assembly classes (builds single 3D parts .m3d and multi-part 3D assemblies .a3d; includes involute_gear(), bolt_circle(), clearance_hole(), tap_drill(), counterbore(), fillets, chamfers, patterns).",
+        "description": "Execute the Part/Assembly DSL. For corrections or additions to an existing model, FIRST inspect it and use Part.current(target_id) or Assembly.current(target_id): operations are appended to the SAME document with checked rollback and no automatic save. Use ordinary Part/Assembly constructors only when asked to create a new model.",
         "inputSchema": {
             "type": "object",
             "properties": {
