@@ -25,8 +25,19 @@ log = logging.getLogger("kompas_mcp.driver")
 
 def CastTo(obj: Any, interface: str) -> Any:
     """Привести COM-объект к нужному интерфейсу API7 через QueryInterface."""
-    from win32com.client import CastTo as _cast
-    return _cast(obj, interface)
+    import pythoncom
+    from win32com.client import gencache
+
+    module = gencache.EnsureModule("{69AC2981-37C0-4379-84FD-5DD2F3C0A520}", 0, 1, 0)
+    iid = module.NamesToIIDMap[interface]
+    target_module = gencache.GetModuleForCLSID(iid)
+    target = getattr(target_module, interface)
+    raw = obj
+    while hasattr(raw, "_oleobj_"):
+        raw = raw._oleobj_
+    # Standard CastTo can retain a nested dynamic wrapper on this ARM64 setup.
+    # Bind the generated class to an actual IDispatch of the requested interface.
+    return target(raw.QueryInterface(iid, pythoncom.IID_IDispatch))
 
 
 #: Константы API7 (из таблицы соответствия obj3dtype SDK КОМПАС-3D)
@@ -166,6 +177,7 @@ class KompasDriver:
             app = win32.gencache.EnsureDispatch(app)
         except Exception:
             pass
+        app = CastTo(app, "IApplication")
 
         try:
             app.Visible = self.visible
@@ -1723,8 +1735,20 @@ class KompasDriver:
 
     def _body_count(self) -> int | None:
         try:
+            # Bodies are results of the part, not always members of Objects().
+            bodies = CastTo(self._part, "IFeature7").ResultBodies
+            if bodies is None:
+                return 0
+            return len(bodies) if isinstance(bodies, (tuple, list)) else 1
+        except Exception:
+            pass
+        try:
             container = CastTo(self._part, "IModelContainer")
-            objs = container.Objects[K["body"]]
+            try:
+                objs = container.GetObjects(K["body"])
+            except AttributeError:
+                prop = container.Objects
+                objs = prop(K["body"]) if callable(prop) else prop[K["body"]]
         except Exception:
             return 1 if self._features else 0
         try:

@@ -26,6 +26,10 @@ import threading
 import urllib.parse
 import urllib.request
 
+# The shared descriptors have no Pydantic/Windows dependencies.
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "src"))
+from kompas_mcp.editing_tools import EDITING_TOOLS_SCHEMA
+
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 if hasattr(sys.stderr, "reconfigure"):
@@ -157,6 +161,9 @@ TOOLS_SCHEMA = [
         },
     },
 ]
+
+
+TOOLS_SCHEMA.extend(EDITING_TOOLS_SCHEMA)
 
 
 def rpc_request(req_obj: dict, connect_timeout: float = 2.5, call_timeout: float = 120.0) -> dict:
