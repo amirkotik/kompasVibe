@@ -27,9 +27,13 @@ if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 from .builder import compile_script_to_plan, compile_script_to_plans
-from .driver import KompasDriver
+from .driver import DriverError, KompasDriver
 from .native_editing import NativeModelEditor as ModelEditor
 from .editing_tools import EDITING_TOOLS_SCHEMA
+from .mesh_measurement import measure_mesh
+from .mesh_tools import MESH_TOOL
+from .render import render_active
+from .render_tools import RENDER_TOOL
 from .executor import execute
 from .planner import plan_from_text, расхождения_с_заданием
 from .schemas import Plan
@@ -58,9 +62,11 @@ def get_model_editor() -> ModelEditor:
     return _model_editor
 
 
-def tool_kompas_inspect_model(filename: str = "", include_geometry: bool = False, include_topology: bool = False, interfaces: list[str] | None = None) -> str:
+def tool_kompas_inspect_model(filename: str = "", include_geometry: bool = False, include_topology: bool = False,
+                              interfaces: list[str] | None = None, check_collisions: bool = False) -> str:
     try:
-        result = get_model_editor().inspect(filename, include_geometry=include_geometry, include_topology=include_topology, interfaces=interfaces)
+        result = get_model_editor().inspect(filename, include_geometry=include_geometry, include_topology=include_topology,
+                                            interfaces=interfaces, check_collisions=check_collisions)
     except Exception as exc:
         result = {"status": "error", "error": str(exc)}
     return json.dumps(result, ensure_ascii=False)
@@ -459,7 +465,7 @@ TOOLS_SCHEMA = [
     },
     {
         "name": "kompas_run_script",
-        "description": "Execute the Part/Assembly DSL. For corrections or additions to an existing model, FIRST inspect it and use Part.current(target_id) or Assembly.current(target_id): operations are appended to the SAME document with checked rollback and no automatic save. Use ordinary Part/Assembly constructors only when asked to create a new model.",
+        "description": "Execute the Part/Assembly DSL. After inspecting topology, use Part.current with fillet(edge_targets=[...], radius=...) or sketch(face_target=..., origin=(x,y,z), angle=...) and extrude(...,mode='cut',direction='inward',to_face=...). For solid bodies use extrude(...,new_body=True) and boolean(base,[tool],operation=...). For controlled lofts use spline3d(points) and loft(...,guides=[curve],couplings=[...]). For defined sketches use rect(...,parameters=(width_name,height_name),expressions=(None,formula)), circle(...,parameter=diameter_name), and require_defined(sketch). Edit named dimensions with IVariable7.Value or IVariable7.Expression. For assembly mates use mate(kind,(base,'Z'),(lid,'Z')) for concentric, or use datum planes for coincident, distance (mm) and angle (degrees). Assembly.current also accepts inspected planar face IDs for those three mates. Use mate_dependent(base, added_component) to keep relative placement. For corrections or additions to an existing model, FIRST inspect it and use Part.current(target_id) or Assembly.current(target_id): operations are appended to the SAME document with checked rollback and no automatic save. Use ordinary Part/Assembly constructors only when asked to create a new model.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -512,11 +518,20 @@ TOOLS_SCHEMA = [
 
 
 TOOLS_SCHEMA.extend(EDITING_TOOLS_SCHEMA)
+TOOLS_SCHEMA.extend((RENDER_TOOL, MESH_TOOL))
 
 
-def _dispatch_tool_impl(name: str, arguments: dict[str, Any]) -> str:
+def _dispatch_tool_impl(name: str, arguments: dict[str, Any]) -> str | dict[str, Any]:
     try:
-        if name == "kompas_inspect_model":
+        if name == "kompas_render":
+            return render_active(get_driver(), **arguments)
+        elif name == "kompas_measure_mesh":
+            try:
+                result = measure_mesh(get_driver(), **arguments)
+            except (DriverError, OSError, ValueError) as exc:
+                result = {"status": "error", "error": str(exc)}
+            return json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        elif name == "kompas_inspect_model":
             return tool_kompas_inspect_model(**arguments)
         elif name == "kompas_edit_extrusion":
             return tool_kompas_edit_extrusion(**arguments)
@@ -546,12 +561,14 @@ def _dispatch_tool_impl(name: str, arguments: dict[str, Any]) -> str:
             return f"Инструмент '{name}' не найден"
     except Exception as exc:
         log.exception("Исключение внутри инструмента %s: %s", name, exc)
-        if name in {"kompas_inspect_model", "kompas_edit_extrusion", "kompas_edit_model", "kompas_list_interfaces"}:
+        if name == "kompas_render":
+            return {"content": [{"type": "text", "text": str(exc)}], "isError": True}
+        if name in {"kompas_inspect_model", "kompas_edit_extrusion", "kompas_edit_model", "kompas_list_interfaces", "kompas_measure_mesh"}:
             return json.dumps({"status": "error", "error": str(exc)}, ensure_ascii=False)
         return f"Ошибка при выполнении {name}: {exc}"
 
 
-def dispatch_tool(name: str, arguments: dict[str, Any]) -> str:
+def dispatch_tool(name: str, arguments: dict[str, Any]) -> str | dict[str, Any]:
     """Диспетчеризация через выделенный поток COM."""
     worker = get_com_worker()
     return worker.call(_dispatch_tool_impl, name, arguments)
@@ -587,11 +604,13 @@ def handle_rpc_request(req: dict[str, Any]) -> dict[str, Any] | None:
         tool_name = params.get("name", "")
         tool_args = params.get("arguments", {})
         output_text = dispatch_tool(tool_name, tool_args)
+        if isinstance(output_text, dict):
+            return {"jsonrpc": "2.0", "id": req_id, "result": output_text}
         result = {"content": [{"type": "text", "text": output_text}]}
-        if tool_name in {"kompas_inspect_model", "kompas_edit_extrusion", "kompas_edit_model", "kompas_list_interfaces"}:
+        if tool_name in {"kompas_inspect_model", "kompas_edit_extrusion", "kompas_edit_model", "kompas_list_interfaces", "kompas_measure_mesh"}:
             result["isError"] = json.loads(output_text).get("status") != "ok"
         elif tool_name == "kompas_run_script":
-            if output_text.startswith("Ошибка в скрипте:"):
+            if output_text.startswith(("Ошибка в скрипте:", "Сбой в «")):
                 result["isError"] = True
             elif output_text.startswith("{"):
                 try:
@@ -750,9 +769,9 @@ def run_sse(host: str = "0.0.0.0", port: int = 8000):
         log.info("Сервер остановлен.")
 
 
-def main():
+def main(default_transport="stdio"):
     parser = argparse.ArgumentParser(description="KOMPAS-3D Model Context Protocol (MCP) Server")
-    parser.add_argument("--transport", choices=["stdio", "sse"], default="stdio",
+    parser.add_argument("--transport", choices=["stdio", "sse"], default=default_transport,
                         help="Транспорт: stdio (локально) или sse (по сети, например из Parallels)")
     parser.add_argument("--host", default="0.0.0.0", help="Хост для SSE (по умолчанию 0.0.0.0)")
     parser.add_argument("--port", type=int, default=8000, help="Порт для SSE (по умолчанию 8000)")

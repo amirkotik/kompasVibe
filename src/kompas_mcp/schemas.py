@@ -5,12 +5,14 @@ from __future__ import annotations
 import math
 from typing import Annotated, Any, Literal, Union
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, model_validator
 
 Point2 = tuple[float, float]
+Point3 = tuple[FiniteFloat, FiniteFloat, FiniteFloat]
 PlaneName = Literal["XY", "XZ", "YZ"]
 Mode = Literal["new", "join", "cut", "intersect"]
 Direction = Literal["normal", "reverse", "symmetric"]
+VariableName = Annotated[str, Field(max_length=64, pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")]
 
 
 # ── Физические измерения и ожидания ──────────────────────────────────────────
@@ -239,12 +241,68 @@ class AssemblyAddPart(_Op):
     external: bool = False
 
 
+class AssemblyMateDependent(_Op):
+    op: Literal["assembly.mate_dependent"] = "assembly.mate_dependent"
+    base: str = Field(min_length=1, max_length=200)
+    component: str = Field(min_length=1, max_length=200)
+
+
+class MateDatum(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    component: str = Field(min_length=1, max_length=200)
+    datum: Literal["XY", "XZ", "YZ", "X", "Y", "Z"]
+
+
+class AssemblyMate(_Op):
+    op: Literal["assembly.mate"] = "assembly.mate"
+    kind: Literal["concentric", "coincident", "distance", "angle"]
+    first: MateDatum | Annotated[str, Field(min_length=1, max_length=200)]
+    second: MateDatum | Annotated[str, Field(min_length=1, max_length=200)]
+    value: FiniteFloat | None = None
+    alignment: Literal["closest", "same", "opposite"] = "closest"
+
+    @model_validator(mode="after")
+    def validate_mate(self):
+        if all(isinstance(end, MateDatum) for end in (self.first, self.second)):
+            if self.first.component == self.second.component:
+                raise ValueError("Для сопряжения нужны разные компоненты")
+        for end in (self.first, self.second):
+            if self.kind == "concentric":
+                if not isinstance(end, MateDatum) or len(end.datum) != 1:
+                    raise ValueError("Соосность требует две базовые оси")
+            elif isinstance(end, MateDatum) and len(end.datum) != 2:
+                raise ValueError("Сопряжение требует базовые плоскости или плоские грани")
+        if self.kind == "distance":
+            if self.value is None or self.value <= 0:
+                raise ValueError("distance требует value > 0 в мм")
+        elif self.kind == "angle":
+            if self.value is None or not 0 < self.value < 180:
+                raise ValueError("angle требует 0 < value < 180 в градусах")
+        elif self.value is not None:
+            raise ValueError("value применяется для distance и angle")
+        return self
+
+
 class SketchCreate(_Op):
     op: Literal["sketch.create"] = "sketch.create"
     plane: PlaneName = "XY"
     offset: float = 0.0
     on_face_of: str | None = None
     face: Literal["top", "bottom"] = "top"
+    face_target: str | None = None
+    origin: tuple[float, float, float] | None = None
+    angle: float = Field(default=0.0, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def validate_face_target(self):
+        if self.face_target and (self.on_face_of or self.offset or self.plane != "XY"):
+            raise ValueError("face_target задаёт опорную грань вместо plane, offset и on_face")
+        if not self.face_target and (self.origin is not None or self.angle):
+            raise ValueError("origin и angle поддерживаются с face_target")
+        if self.origin is not None and not all(math.isfinite(v) for v in self.origin):
+            raise ValueError("Координаты origin должны быть конечными")
+        return self
 
 
 class SketchRectangle(_Op):
@@ -253,6 +311,14 @@ class SketchRectangle(_Op):
     width: float = Field(gt=0)
     height: float = Field(gt=0)
     center: Point2 = (0.0, 0.0)
+    parameters: tuple[VariableName, VariableName] | None = None
+    expressions: tuple[str | None, str | None] = (None, None)
+
+    @model_validator(mode="after")
+    def validate_expressions(self):
+        if any(expr is not None for expr in self.expressions) and self.parameters is None:
+            raise ValueError("expressions требует parameters для ширины и высоты")
+        return self
 
 
 class SketchCircle(_Op):
@@ -260,6 +326,19 @@ class SketchCircle(_Op):
     sketch: str
     diameter: float = Field(gt=0)
     center: Point2 = (0.0, 0.0)
+    parameter: VariableName | None = None
+    expression: str | None = None
+
+    @model_validator(mode="after")
+    def validate_expression(self):
+        if self.expression is not None and self.parameter is None:
+            raise ValueError("expression требует parameter для диаметра")
+        return self
+
+
+class SketchRequireDefined(_Op):
+    op: Literal["sketch.require_defined"] = "sketch.require_defined"
+    sketch: str
 
 
 class SketchPolygon(_Op):
@@ -336,12 +415,24 @@ class SketchRoundedRect(_Op):
 class Extrude(_Op):
     op: Literal["feature.extrude"] = "feature.extrude"
     sketch: str
-    depth: float = Field(gt=0)
+    depth: FiniteFloat = Field(ge=0)
     depth2: float = Field(default=0.0, ge=0)
     draft: float = Field(default=0.0, ge=-45.0, le=45.0)
-    direction: Direction = "normal"
+    direction: Literal["normal", "reverse", "symmetric", "inward"] = "normal"
     mode: Mode = "new"
     profile: int | Literal["all"] = 0
+    to_face: str | None = Field(default=None, min_length=1, max_length=200)
+    new_body: bool = False
+
+    @model_validator(mode="after")
+    def validate_end_condition(self):
+        if self.to_face and (self.direction == "symmetric" or self.depth2):
+            raise ValueError("to_face поддерживает одностороннее выдавливание")
+        if not self.to_face and self.depth == 0:
+            raise ValueError("depth должна быть больше нуля")
+        if self.new_body and self.mode != "new":
+            raise ValueError("new_body=True применяется с mode='new'")
+        return self
 
 
 class Revolve(_Op):
@@ -356,6 +447,37 @@ class Loft(_Op):
     op: Literal["feature.loft"] = "feature.loft"
     sketches: list[str] = Field(min_length=2)
     mode: Mode = "new"
+    guides: list[str] = Field(default_factory=list, max_length=20)
+    couplings: list[list[Point3]] = Field(default_factory=list, max_length=20)
+    new_body: bool = False
+
+    @model_validator(mode="after")
+    def validate_guided_loft(self):
+        if any(len(points) != len(self.sketches) for points in self.couplings):
+            raise ValueError("В каждой цепочке couplings нужна одна 3D-точка на сечение")
+        if self.new_body and self.mode != "new":
+            raise ValueError("new_body=True применяется с mode='new'")
+        if (self.guides or self.couplings or self.new_body) and self.mode not in ("new", "join"):
+            raise ValueError("Расширенный loft поддерживает mode='new' или 'join'")
+        return self
+
+
+class Spline3D(_Op):
+    op: Literal["curve.spline3d"] = "curve.spline3d"
+    points: list[Point3] = Field(min_length=3, max_length=200)
+
+
+class Boolean(_Op):
+    op: Literal["feature.boolean"] = "feature.boolean"
+    base: str = Field(min_length=1, max_length=200)
+    tools: list[str] = Field(min_length=1, max_length=30)
+    operation: Literal["union", "subtract", "intersect"]
+
+    @model_validator(mode="after")
+    def validate_body_refs(self):
+        if len({self.base, *self.tools}) != len(self.tools) + 1:
+            raise ValueError("Укажите разные тела для булевой операции")
+        return self
 
 
 class Sweep(_Op):
@@ -371,9 +493,14 @@ class EdgeSelector(BaseModel):
     where: Literal["all", "vertical", "horizontal", "top", "bottom"] = "all"
 
 
+class InspectedEdges(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    target_ids: list[str] = Field(min_length=1, max_length=500)
+
+
 class Fillet(_Op):
     op: Literal["feature.fillet"] = "feature.fillet"
-    edges: EdgeSelector
+    edges: EdgeSelector | InspectedEdges
     radius: float = Field(gt=0)
 
 
@@ -452,11 +579,11 @@ class Draft(_Op):
 Operation = Annotated[
     Union[
         DocumentNew, DocumentSave, DocumentRebuild, DocumentMaterial,
-        AssemblyNew, AssemblyAddPart,
-        SketchCreate, SketchRectangle, SketchCircle, SketchPolygon,
+        AssemblyNew, AssemblyAddPart, AssemblyMateDependent, AssemblyMate,
+        SketchCreate, SketchRectangle, SketchCircle, SketchPolygon, SketchRequireDefined,
         SketchLine, SketchRegularPolygon,
         SketchArc, SketchEllipse, SketchSlot, SketchRoundedRect,
-        Extrude, Revolve, Loft, Sweep, Fillet, Chamfer, Hole,
+        Extrude, Revolve, Loft, Spline3D, Boolean, Sweep, Fillet, Chamfer, Hole,
         CircularPattern, LinearPattern, Mirror, MirrorBody,
         Shell, Rib, Draft,
     ],
@@ -468,7 +595,7 @@ _SHAPE_FEATURES = {
     "feature.hole", "feature.fillet", "feature.chamfer", "feature.rib",
     "feature.shell", "feature.draft",
     "feature.pattern.circular", "feature.pattern.linear",
-    "feature.mirror", "feature.mirror_body",
+    "feature.mirror", "feature.mirror_body", "feature.boolean",
 }
 
 
@@ -488,6 +615,7 @@ class Plan(BaseModel):
             raise ValueError("Existing-document plans cannot create/replace/save a document or change its material")
         seen: set[str] = set()
         kinds: dict[str, str] = {}
+        variable_names: set[str] = set()
 
         for op in self.ops:
             if op.id in seen:
@@ -502,15 +630,51 @@ class Plan(BaseModel):
                         raise ValueError(f"{op.id}: {field_val!r} имеет неподходящий тип {kinds[field_val]}")
 
             check_ref(getattr(op, "sketch", None), {"sketch.create"})
+            names = ()
+            if isinstance(op, SketchRectangle) and op.parameters:
+                names = op.parameters
+            elif isinstance(op, SketchCircle) and op.parameter:
+                names = (op.parameter,)
+            for name in names:
+                if name.casefold() in variable_names:
+                    raise ValueError(f"{op.id}: имя переменной {name!r} уже используется в плане")
+                variable_names.add(name.casefold())
+            if isinstance(op, AssemblyMateDependent):
+                check_ref(op.component, {"assembly.add_part"})
+                if not self.edit_target or op.base in kinds:
+                    check_ref(op.base, {"assembly.add_part"})
+                if op.base == op.component:
+                    raise ValueError("Для сопряжения нужны разные компоненты")
+            if isinstance(op, AssemblyMate):
+                for end in (op.first, op.second):
+                    if isinstance(end, str):
+                        if not self.edit_target:
+                            raise ValueError("Грани для mate требуют Assembly.current и свежего просмотра топологии")
+                    elif not self.edit_target or end.component in kinds:
+                        check_ref(end.component, {"assembly.add_part"})
             if op.op == "feature.sweep":
                 check_ref(getattr(op, "profile", None), {"sketch.create"})
                 check_ref(getattr(op, "path", None), {"sketch.create"})
             if op.op == "feature.loft":
                 for sk_ref in getattr(op, "sketches", ()):
                     check_ref(sk_ref, {"sketch.create"})
+                for guide in op.guides:
+                    check_ref(guide, {"curve.spline3d"})
+            if isinstance(op, Extrude) and op.to_face and not self.edit_target:
+                raise ValueError("to_face требует Part.current и свежего просмотра топологии")
+            if isinstance(op, Boolean):
+                for body in (op.base, *op.tools):
+                    if not self.edit_target or body in kinds:
+                        check_ref(body, _SHAPE_FEATURES)
             check_ref(getattr(op, "on_face_of", None), {"feature.extrude"})
             if (edges := getattr(op, "edges", None)) is not None:
-                check_ref(edges.of, _SHAPE_FEATURES)
+                if isinstance(edges, InspectedEdges):
+                    if not self.edit_target:
+                        raise ValueError("edge_targets требуют Part.current и свежего просмотра топологии")
+                else:
+                    check_ref(edges.of, _SHAPE_FEATURES)
+            if isinstance(op, SketchCreate) and op.face_target and not self.edit_target:
+                raise ValueError("face_target требует Part.current и свежего просмотра топологии")
             if (faces := getattr(op, "faces", None)) is not None:
                 check_ref(faces.of, _SHAPE_FEATURES)
             if (open_faces := getattr(op, "open_faces", None)) is not None:

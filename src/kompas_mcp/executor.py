@@ -13,10 +13,13 @@ _OP_METHODS = {
     "document.material": "document_material",
     "assembly.new": "assembly_new",
     "assembly.add_part": "assembly_add_part",
+    "assembly.mate_dependent": "assembly_mate_dependent",
+    "assembly.mate": "assembly_mate",
     "sketch.create": "sketch_create",
     "sketch.line": "sketch_line",
     "sketch.rectangle": "sketch_rectangle",
     "sketch.circle": "sketch_circle",
+    "sketch.require_defined": "sketch_require_defined",
     "sketch.polygon": "sketch_polygon",
     "sketch.regular_polygon": "sketch_regular_polygon",
     "sketch.arc": "sketch_arc",
@@ -26,6 +29,8 @@ _OP_METHODS = {
     "feature.extrude": "feature_extrude",
     "feature.revolve": "feature_revolve",
     "feature.loft": "feature_loft",
+    "curve.spline3d": "curve_spline3d",
+    "feature.boolean": "feature_boolean",
     "feature.sweep": "feature_sweep",
     "feature.fillet": "feature_fillet",
     "feature.chamfer": "feature_chamfer",
@@ -55,8 +60,12 @@ def execute(plan: Plan, driver: KompasDriver, *, measure: bool = True, checkpoin
 
     starts_new_doc = bool(plan.ops) and plan.ops[0].op in ("document.new", "assembly.new")
     token = driver.checkpoint() if (checkpoint and not starts_new_doc) else ""
+    pending_saves = []
 
     for op in plan.ops:
+        if measure and op.op == "document.save":
+            pending_saves.append(op)
+            continue
         method_name = _OP_METHODS.get(op.op)
         if not method_name or not hasattr(driver, method_name):
             out.status = "failed"
@@ -80,23 +89,34 @@ def execute(plan: Plan, driver: KompasDriver, *, measure: bool = True, checkpoin
 
         out.applied += 1
 
+    if out.status == "ok" and measure:
+        try:
+            out.measurements = driver.measure()
+            out.verdict = check_expectation(out.measurements, plan.expect)
+            if not out.verdict.ok:
+                out.status = "failed"
+                out.failed_op = "expect"
+                out.error = out.verdict.summary()
+        except Exception as exc:
+            out.status = "failed"
+            out.failed_op = "measure"
+            out.error = f"Не удалось измерить результат: {exc}"
+
+    if out.status == "ok":
+        for op in pending_saves:
+            try:
+                driver.document_save(op.id, op.filename)
+                out.applied += 1
+            except Exception as exc:
+                out.status = "failed"
+                out.failed_op = op.id
+                out.error = str(exc)
+                break
     if out.status == "failed":
         if starts_new_doc and out.applied > 0:
             driver.close_current()
         elif checkpoint and token:
             driver.restore(token)
-        out.duration_ms = int((time.monotonic() - started) * 1000)
-        return out
-
-    if measure:
-        try:
-            out.measurements = driver.measure()
-            out.verdict = check_expectation(out.measurements, plan.expect)
-        except Exception as exc:
-            out.status = "failed"
-            out.error = f"Не удалось измерить результат: {exc}"
-            out.duration_ms = int((time.monotonic() - started) * 1000)
-            return out
 
     out.duration_ms = int((time.monotonic() - started) * 1000)
     return out

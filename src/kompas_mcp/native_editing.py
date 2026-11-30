@@ -7,15 +7,18 @@ import json
 import math
 from contextlib import contextmanager
 from dataclasses import dataclass
+from itertools import combinations
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from .com_support import API7_GUID, api_module
 from .driver import CastTo, DriverError, K
 from .editing import ModelEditor, _indexed, _items, _optional
-from .schemas import Expectation, check_expectation
+from .schemas import AssemblyMate, Boolean, Expectation, Extrude, Fillet, InspectedEdges, SketchCreate, check_expectation
+from .sketch_constraints import sketch_constraints_state
 
 # Operation-specific interfaces supplement the common IModelObject/IFeature7.
 # Additional interfaces can be requested from the installed type library.
@@ -57,6 +60,7 @@ class ModelChanges(BaseModel):
     expected_volume: float | None = Field(default=None, gt=0)
     expected_bodies: int | None = Field(default=None, ge=1)
     expected_parts: int | None = Field(default=None, ge=1)
+    allow_color_change: bool = False
 
     @field_validator("expected_bbox")
     @classmethod
@@ -97,8 +101,7 @@ class NativeModelEditor(ModelEditor):
 
     @staticmethod
     def list_interfaces(query=""):
-        from win32com.client import gencache
-        module = gencache.EnsureModule("{69AC2981-37C0-4379-84FD-5DD2F3C0A520}",0,1,0)
+        module = api_module(API7_GUID)
         if not isinstance(query,str) or len(query)>100:
             raise DriverError("Поиск интерфейса должен быть строкой до 100 символов")
         names = sorted(name for name in module.NamesToIIDMap if name.startswith("I") and query.casefold() in name.casefold())
@@ -185,6 +188,9 @@ class NativeModelEditor(ModelEditor):
             except Exception:
                 continue
             for name in getattr(type(typed), "_prop_map_put_", {}):
+                if interface == "IColorParam7":
+                    if name not in {"Color", "UseColor"} or (name == "UseColor" and _optional(typed, "UseColor", -1) == -1):
+                        continue
                 if name in SKIP_PROPERTIES or (interface != "IModelObject" and name in ("Name", "Hidden")):
                     continue
                 key = f"{interface}.{name}"
@@ -233,6 +239,29 @@ class NativeModelEditor(ModelEditor):
         finally:
             component.Fixed = fixed
 
+    def _component_placements(self):
+        parts = self.driver._part.Parts
+        components = (CastTo(_indexed(parts, "Part", i), "IPart7") for i in range(int(parts.Count)))
+        return [(component, self._matrix(component)) for component in components]
+
+    def _restore_placements(self, placements):
+        for component, matrix in placements:
+            if not same_value(self._matrix(component), matrix):
+                self._set_matrix(component, matrix)
+        if not self.driver._part.RebuildModel(True):
+            raise DriverError("Не удалось восстановить пересчёт")
+        if any(not same_value(self._matrix(component), matrix) for component, matrix in placements):
+            raise DriverError("Не восстановлено исходное положение компонентов")
+
+    def _component_file(self, filename):
+        path = Path(filename)
+        if not path.is_absolute():
+            path = self.driver.workdir / path
+        path = path.resolve()
+        if path.suffix.lower() not in (".m3d", ".a3d") or not path.is_file():
+            raise DriverError("Нужен существующий файл компонента .m3d или .a3d в Windows")
+        return path
+
     def _placement_bindings(self, component):
         def origin():
             return self._matrix(component)[12:15]
@@ -263,11 +292,17 @@ class NativeModelEditor(ModelEditor):
 
     def _collect(self, rows):
         records, refs = [], {}
+        assembly = int(self.driver._doc.DocumentType) == K["doc_assembly"]
 
         def add(key, raw, kind, name, interfaces, **extra):
+            if kind in ("part", "feature", "component"):
+                interfaces = (*interfaces, "IColorParam7")
             bindings = self._native_bindings(raw, interfaces)
             if kind == "component":
                 bindings.update(self._placement_bindings(raw))
+                filename = _optional(raw, "FileName", "")
+                if not filename or filename.startswith(">>"):
+                    bindings.pop("IPart7.FileName", None)
             parameters, kept = {}, {}
             for prop, binding in bindings.items():
                 try:
@@ -310,9 +345,24 @@ class NativeModelEditor(ModelEditor):
 
         add("root", self.driver._part, "part", self.driver._part.Name, ("IModelObject", "IFeature7"))
         variables("root", self.driver._part)
+        if self._include_topology and not assembly:
+            for i, body in enumerate(self.driver.result_bodies(self.driver._part)):
+                typed = CastTo(body, "IBody7")
+                add(f"body/{i}", typed, "body", typed.Name or f"Тело {i + 1}", ())
+                record = records[-1]["record"]
+                record["object_type"] = K["body"]
+                coords = typed.GetGabarit()
+                if coords and len(coords) == 7 and coords[0]:
+                    record["bbox"] = {"min": list(coords[1:4]), "max": list(coords[4:7])}
         for info, raw in rows:
             key = "feature/" + info["tree_path"]
             add(key, raw, "feature", info["name"], ("IModelObject", "IFeature7", *INTERFACES.get(info["type"], ()), *self._interfaces))
+            if info["type"] == K["sketch"]:
+                try:
+                    state = sketch_constraints_state(CastTo(raw, "ISketch"))
+                except Exception:
+                    state = "unknown"
+                records[-1]["record"]["constraints_state"] = state
             variables(key, raw)
             if info["type"] == K["sketch"] and self._include_geometry:
                 sketch = CastTo(raw, "ISketch")
@@ -332,11 +382,27 @@ class NativeModelEditor(ModelEditor):
                         if object_type == K["edge"]:
                             points = self.driver._edge_endpoints(obj)
                             records[-1]["record"]["endpoints"] = points
-        if int(self.driver._doc.DocumentType) == K["doc_assembly"]:
+                        else:
+                            face = CastTo(obj, "IFace")
+                            record = records[-1]["record"]
+                            record["planar"] = bool(face.IsPlanar)
+                            if face.IsPlanar:
+                                points = {tuple(round(v, 7) for v in pt)
+                                          for edge in _items(face.LimitingEdges)
+                                          for pt in self.driver._edge_endpoints(edge) or ()}
+                                if points:
+                                    record["vertex_center"] = tuple(sum(coords) / len(points)
+                                                                    for coords in zip(*sorted(points)))
+        if assembly:
+            component_paths = {reference(raw): info["tree_path"] for info, raw in rows if info["type"] == 104}
             parts = self.driver._part.Parts
             for i in range(int(parts.Count)):
                 component = CastTo(_indexed(parts, "Part", i), "IPart7")
                 add(f"component/{i}", component, "component", component.Name, ("IModelObject", "IFeature7", "IPart7"))
+                records[-1]["record"]["tree_path"] = component_paths.get(reference(component))
+                records[-1]["record"]["position_defined"] = bool(
+                    component.Fixed or CastTo(component, "IFeature7").State & 0x200
+                )
         if len(records) > 3000:
             raise DriverError("Слишком много объектов: используйте просмотр без геометрии")
         return records, refs
@@ -353,7 +419,43 @@ class NativeModelEditor(ModelEditor):
         data = {"tree": self._fingerprint(rows), "targets": targets}
         return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
-    def inspect(self, filename="", include_geometry=False, include_topology=False, interfaces=None):
+    def _collisions(self, targets):
+        components = [(target, self._targets[target["target_id"]]["raw"])
+                      for target in targets if target["kind"] == "component"]
+        if len(components) < 2:
+            return []
+        collection = CastTo(self.driver._part, "IMeasurementContainer").Collisions
+        original_count = int(collection.Count)
+        calculation = collection.Add()
+        intersections = []
+        try:
+            collision = CastTo(calculation, "ICollision")
+            collision.Regime = 1  # two groups
+            collision.CheckTangent = False
+            collision.CheckGaps = False
+            collision.CheckThreads = False
+            for (first, a), (second, b) in combinations(components, 2):
+                collision.Objects1 = (a,)
+                collision.Objects2 = (b,)
+                result = CastTo(collision.CalculateCollisions(), "ICalculateCollisionsResult")
+                volumes = [float(_indexed(result, "CollisionValue", i))
+                           for i in range(int(result.CollisionsCount))
+                           if int(_indexed(result, "CollisionType", i)) == 0]
+                if volumes:
+                    if not all(math.isfinite(volume) and volume > 0 for volume in volumes):
+                        raise DriverError("КОМПАС вернул некорректный объём пересечения")
+                    intersections.append({
+                        "components": [{key: target[key] for key in ("target_id", "name")}
+                                       for target in (first, second)],
+                        "volume_mm3": sum(volumes),
+                    })
+        finally:
+            CastTo(calculation, "IFeature7").Delete()
+            if int(collection.Count) != original_count:
+                raise DriverError("Не удалось убрать временный расчёт коллизий из сборки")
+        return intersections
+
+    def inspect(self, filename="", include_geometry=False, include_topology=False, interfaces=None, check_collisions=False):
         interfaces = interfaces or []
         if len(interfaces) > 12 or any(not x.startswith("I") or not x.isidentifier() for x in interfaces):
             raise DriverError("Нужны имена интерфейсов API7 (не более 12)")
@@ -362,6 +464,8 @@ class NativeModelEditor(ModelEditor):
         self._interfaces = interfaces
         self._targets.clear()
         result = super().inspect(filename)
+        if check_collisions and int(self.driver._doc.DocumentType) != K["doc_assembly"]:
+            raise DriverError("Проверка пересечений требует открытой сборки .a3d")
         records, self._references = self._collect(self._scan())
         self._general_revision = self._signature(self._scan(), records)
         token = next(iter(self._handles), "snapshot").split(":")[0]
@@ -371,6 +475,8 @@ class NativeModelEditor(ModelEditor):
             self._targets[tid] = item
             targets.append({"target_id": tid, **copy.deepcopy(item["record"])})
         result["targets"] = targets
+        if check_collisions:
+            result["intersections"] = self._collisions(targets)
         result["note"] = "Правьте текущий документ через kompas_edit_model. Параметры — по targets; ссылки — {reference: N} или {target_id: ID}. Если нужного интерфейса нет, найдите его через kompas_list_interfaces и повторите просмотр с interfaces. Для добавлений используйте Part.current(target_id)/Assembly.current(target_id) в kompas_run_script. После изменения повторите просмотр; не создавайте заменяющий документ."
         return result
 
@@ -453,7 +559,7 @@ class NativeModelEditor(ModelEditor):
                     if id(binding) in owned and not same_value(self._serialize(binding.get(), dict(self._references)), expected):
                         raise DriverError("Фактическое значение не совпало: " + prop)
 
-    def _check_result(self, edit, before):
+    def _check_result(self, edit, before, *, expectation=None):
         if not self.driver._part.RebuildModel(True):
             raise DriverError("КОМПАС отклонил пересчёт")
         self._clear_builder_handles()
@@ -463,10 +569,55 @@ class NativeModelEditor(ModelEditor):
             raise DriverError("Результат не содержит измеримого объёма")
         bodies = edit.expected_bodies if edit.expected_bodies is not None else before.bodies
         parts = edit.expected_parts if edit.expected_parts is not None else before.parts
-        verdict = check_expectation(after, Expectation(size_mm=edit.expected_bbox, volume_mm3=edit.expected_volume, bodies=bodies))
+        verdict = check_expectation(after, expectation or Expectation(size_mm=edit.expected_bbox, volume_mm3=edit.expected_volume, bodies=bodies))
         if not verdict.ok or (parts is not None and after.parts != parts):
             raise DriverError(verdict.summary() + f"; компонентов: {after.parts}, ожидалось: {parts}")
         return after, verdict
+
+    def _plan_topology(self, plan):
+        resolved = {}
+        op_ids = {op.id for op in plan.ops}
+        component_paths = {target["record"]["tree_path"] for target in self._targets.values()
+                           if target["record"]["kind"] == "component"}
+        for op in plan.ops:
+            if isinstance(op, AssemblyMate):
+                owners = []
+                for end in (op.first, op.second):
+                    if not isinstance(end, str):
+                        target = self._targets.get(end.component)
+                        owners.append(target["record"].get("tree_path") if target else None)
+                        continue
+                    target = self._targets.get(end)
+                    record = target["record"] if target else {}
+                    owner = record.get("key", "").split("/")
+                    # Use final faces from the component instance itself.
+                    if (record.get("planar") is not True or len(owner) != 5
+                            or owner[0] != "feature" or owner[1] not in component_paths):
+                        raise DriverError("Выберите плоскую грань из итоговой геометрии компонента через include_topology=true")
+                    owners.append(owner[1])
+                    resolved[end] = target["raw"]
+                if owners[0] and owners[0] == owners[1]:
+                    raise DriverError("Для сопряжения нужны опоры от разных компонентов")
+                continue
+            if isinstance(op, Fillet) and isinstance(op.edges, InspectedEdges):
+                ids, kind = op.edges.target_ids, K["edge"]
+            elif isinstance(op, SketchCreate) and op.face_target:
+                ids, kind = [op.face_target], K["face"]
+            elif isinstance(op, Extrude) and op.to_face:
+                ids, kind = [op.to_face], K["face"]
+            elif isinstance(op, Boolean):
+                ids = [key for key in (op.base, *op.tools) if key not in op_ids]
+                kind = K["body"]
+            else:
+                continue
+            if len(set(ids)) != len(ids):
+                raise DriverError("Уберите повторяющиеся идентификаторы рёбер")
+            for ident in ids:
+                target = self._targets.get(ident)
+                if target is None or target["record"].get("object_type") != kind:
+                    raise DriverError("Возьмите актуальные цели из kompas_inspect_model(include_topology=true)")
+                resolved[ident] = target["raw"]
+        return resolved
 
     def _check_tree(self):
         rows = self._scan()
@@ -501,7 +652,7 @@ class NativeModelEditor(ModelEditor):
             raise DriverError("Для current() обязательна expect(bbox=..., bodies=.../parts=...)")
         if plan.expect.bodies is None:
             raise DriverError("Укажите ожидаемое число тел или компонентов")
-        if len(plan.ops) < 2 or any(not op.op.startswith(("sketch.", "feature.", "assembly.add_part", "document.rebuild")) for op in plan.ops):
+        if len(plan.ops) < 2 or any(not op.op.startswith(("sketch.", "curve.", "feature.", "assembly.add_part", "assembly.mate", "document.rebuild")) for op in plan.ops):
             raise DriverError("current() допускает только добавление геометрии/компонентов и пересчёт")
         before = self.driver.measure()
         original_refs = {reference(raw) for _, raw in self._scan()}
@@ -510,7 +661,27 @@ class NativeModelEditor(ModelEditor):
                                    expected_bodies=plan.expect.bodies,
                                    expected_parts=plan.expect.bodies if assembly else None)
         self._clear_builder_handles()
+        topology = self._plan_topology(plan)
+        operation_ids = {op.id for op in plan.ops}
+        placements = []
+        if assembly and any(op.op in ("assembly.mate", "assembly.mate_dependent") for op in plan.ops):
+            placements = self._component_placements()
+        for op in plan.ops:
+            if op.op == "assembly.mate":
+                component_ids = tuple(end.component for end in (op.first, op.second) if not isinstance(end, str))
+            elif op.op == "assembly.mate_dependent":
+                component_ids = (op.base,)
+            else:
+                continue
+            for component_id in component_ids:
+                if component_id in operation_ids:
+                    continue
+                target = self._targets.get(component_id)
+                if target is None or target["record"]["kind"] != "component":
+                    raise DriverError("Для существующего компонента нужен свежий target_id из просмотра сборки")
+                self.driver._components[component_id] = target["raw"]
         applied = 0
+        self.driver._inspection_topology = topology
         try:
             for op in plan.ops:
                 method = _OP_METHODS.get(op.op)
@@ -518,7 +689,7 @@ class NativeModelEditor(ModelEditor):
                     raise DriverError("Операция не поддерживается: " + op.op)
                 getattr(self.driver, method)(op.id, **_get_kwargs(op))
                 applied += 1
-            after, verdict = self._check_result(expected, before)
+            after, verdict = self._check_result(expected, before, expectation=plan.expect)
         except Exception as exc:
             try:
                 for _ in range(4000):
@@ -532,8 +703,7 @@ class NativeModelEditor(ModelEditor):
                         raise DriverError("Не удалось удалить добавленный элемент при откате")
                 else:
                     raise DriverError("Слишком много добавленных элементов при откате")
-                if not self.driver._part.RebuildModel(True):
-                    raise DriverError("Не удалось восстановить пересчёт")
+                self._restore_placements(placements)
                 self._clear_builder_handles()
                 restored = self.driver.measure()
                 if before.bbox and before.volume_mm3:
@@ -545,6 +715,9 @@ class NativeModelEditor(ModelEditor):
                 return {"status": "rollback_failed", "error": str(exc), "rollback_error": str(rollback_error), "saved": False}
             return {"status": "rolled_back", "error": str(exc), "measurements": restored.model_dump(mode="json"), "saved": False}
         finally:
+            self.driver._components.clear()
+            self.driver._inspection_topology.clear()
+            self.driver._face_cut_directions.clear()
             self._targets.clear()
             self._handles.clear()
         return {"status": "ok", "added_operations": applied - 1, "before": before.model_dump(mode="json"),
@@ -563,6 +736,8 @@ class NativeModelEditor(ModelEditor):
             if target not in touched:
                 touched.append(target)
             for prop in change.parameters:
+                if prop.rsplit(".", 1)[-1] in {"Color", "UseColor"} and not edit.allow_color_change:
+                    raise DriverError("Для смены цвета укажите allow_color_change=true по явной просьбе пользователя")
                 if (change.target_id, prop) in used:
                     raise DriverError("Повторная правка одного параметра в пакете")
                 used.add((change.target_id, prop))
@@ -578,14 +753,28 @@ class NativeModelEditor(ModelEditor):
                         old = binding.get()
                         snapshots.append((binding, old, self._serialize(old, dict(self._references)), prop))
         originals = {id(binding): old for binding, old, _, _ in snapshots}
+        replacing = False
         for change in edit.changes:
             target = self._targets[change.target_id]
             for prop, value in change.parameters.items():
                 binding = target["bindings"][prop]
                 decoded = self._decode(value, originals[id(binding)])
+                if prop == "IPart7.FileName":
+                    if target["record"]["kind"] != "component":
+                        raise DriverError("Для замены выберите внешний компонент сборки")
+                    source = self._component_file(originals[id(binding)])
+                    replacement = self._component_file(decoded)
+                    if source.suffix.lower() != replacement.suffix.lower():
+                        raise DriverError("Исходный и новый файлы компонента должны иметь один тип")
+                    decoded = str(replacement)
+                    replacing = True
                 if prop.endswith((".Radius", ".Radius1", ".Width", ".Height", ".SemiAxisA", ".SemiAxisB", ".Diameter")) and isinstance(decoded, (float,int)) and decoded <= 0:
                     raise DriverError("Размер должен быть положительным: " + prop)
                 requested.append((binding, decoded, self._serialize(decoded, dict(self._references)), prop))
+        placements = []
+        if replacing:
+            self._check_tree()
+            placements = self._component_placements()
         try:
             self._write_batch(requested, touched)
             after, verdict = self._check_result(edit, before)
@@ -595,8 +784,9 @@ class NativeModelEditor(ModelEditor):
                 # Expressions last, so restoring Value cannot destroy a formula.
                 restore = sorted(snapshots, key=lambda item: item[3].endswith(".Expression"))
                 self._write_batch(restore, touched, restore=True)
-                if not self.driver._part.RebuildModel(True):
-                    raise DriverError("Не удалось пересчитать восстановленную модель")
+                self._restore_placements(placements)
+                if replacing:
+                    self._check_tree()
                 self._clear_builder_handles()
                 restored = self.driver.measure()
                 self._verify_batch(snapshots, touched)

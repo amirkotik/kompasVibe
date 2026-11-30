@@ -72,7 +72,7 @@ class ModelEditor:
 
     def _clear_builder_handles(self):
         # Geometry from an edited/reopened model invalidates builder face data.
-        for name in ("_sketches", "_features", "_sketch_plane_offset", "_extrude_sketch", "_sketch_probe", "_supports"):
+        for name in ("_sketches", "_features", "_components", "_sketch_plane_offset", "_extrude_sketch", "_sketch_probe", "_supports"):
             getattr(self.driver, name).clear()
 
     def _attach(self, filename: str):

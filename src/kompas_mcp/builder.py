@@ -76,6 +76,9 @@ class Part:
         face: str = "top",
         *,
         on_face_of: str | None = None,
+        face_target: str | None = None,
+        origin: Sequence[float] | None = None,
+        angle: float = 0.0,
         плоскость: str | None = None,
         смещение: float | None = None,
         на_грани: str | None = None,
@@ -97,6 +100,9 @@ class Part:
                 "offset": float(actual_offset),
                 "on_face_of": actual_on_face,
                 "face": actual_face,
+                "face_target": face_target,
+                "origin": origin,
+                "angle": angle,
             }
         )
 
@@ -110,6 +116,8 @@ class Part:
         height: float | None = None,
         center: Sequence[float] = (0.0, 0.0),
         *,
+        parameters: tuple[str, str] | None = None,
+        expressions: tuple[str | None, str | None] = (None, None),
         w: float | None = None,
         h: float | None = None,
         эскиз: str | None = None,
@@ -131,6 +139,8 @@ class Part:
                 "width": float(actual_w),
                 "height": float(actual_h),
                 "center": (float(actual_c[0]), float(actual_c[1])),
+                "parameters": parameters,
+                "expressions": expressions,
             }
         )
 
@@ -143,6 +153,8 @@ class Part:
         diameter: float | None = None,
         center: Sequence[float] = (0.0, 0.0),
         *,
+        parameter: str | None = None,
+        expression: str | None = None,
         d: float | None = None,
         radius: float | None = None,
         r: float | None = None,
@@ -183,10 +195,20 @@ class Part:
                 "sketch": sk,
                 "diameter": float(actual_d),
                 "center": (float(actual_c[0]), float(actual_c[1])),
+                "parameter": parameter,
+                "expression": expression,
             }
         )
 
     окружность = circle
+
+    def require_defined(self, sketch: str) -> str:
+        """Require KOMPAS to report a fully defined sketch."""
+        return self._добавить({
+            "id": self._ид("sd"),
+            "op": "sketch.require_defined",
+            "sketch": sketch,
+        })
 
     def line(
         self,
@@ -501,6 +523,8 @@ class Part:
         *,
         depth2: float = 0.0,
         draft: float = 0.0,
+        to_face: str | None = None,
+        new_body: bool = False,
         height: float | None = None,
         distance: float | None = None,
         length: float | None = None,
@@ -532,19 +556,21 @@ class Part:
         actual_mode = режим if режим is not None else mode
         actual_dir = направление if направление is not None else ("symmetric" if symmetric else direction)
         actual_prof = контур if контур is not None else profile
-        if sk is None or actual_depth is None:
-            raise ValueError("extrude() requires sketch and depth")
+        if sk is None or (actual_depth is None and to_face is None):
+            raise ValueError("extrude() requires sketch and depth or to_face")
         return self._добавить(
             {
                 "id": self._ид("e"),
                 "op": "feature.extrude",
                 "sketch": sk,
-                "depth": float(actual_depth),
+                "depth": float(actual_depth) if actual_depth is not None else 0.0,
                 "depth2": float(actual_depth2),
                 "draft": float(actual_draft),
                 "mode": actual_mode,
                 "direction": actual_dir,
                 "profile": actual_prof,
+                "to_face": to_face,
+                "new_body": new_body,
             }
         )
 
@@ -587,6 +613,9 @@ class Part:
         mode: str = "new",
         *,
         sections: Sequence[str] | None = None,
+        guides: Sequence[str] = (),
+        couplings: Sequence[Sequence[Sequence[float]]] = (),
+        new_body: bool = False,
         эскизы: Sequence[str] | None = None,
         сечения: Sequence[str] | None = None,
         режим: str | None = None,
@@ -605,10 +634,22 @@ class Part:
                 "op": "feature.loft",
                 "sketches": [str(s) for s in raw_sk],
                 "mode": actual_mode,
+                "guides": list(guides),
+                "couplings": list(couplings),
+                "new_body": new_body,
             }
         )
 
     по_сечениям = loft
+
+    def spline3d(self, points: Sequence[Sequence[float]]) -> str:
+        """Create an interpolated 3D curve through points in model coordinates."""
+        return self._добавить({"id": self._ид("curve"), "op": "curve.spline3d", "points": list(points)})
+
+    def boolean(self, base: str, tools: Sequence[str], operation: str) -> str:
+        """Combine bodies addressed by operation IDs or inspection targets."""
+        return self._добавить({"id": self._ид("bool"), "op": "feature.boolean",
+                               "base": base, "tools": list(tools), "operation": operation})
 
     def sweep(
         self,
@@ -860,6 +901,7 @@ class Part:
         radius: float | None = None,
         where: str = "all",
         *,
+        edge_targets: Sequence[str] | None = None,
         r: float | None = None,
         of: str | None = None,
         operation: str | None = None,
@@ -875,13 +917,13 @@ class Part:
         )
         actual_r = радиус if радиус is not None else (r if r is not None else radius)
         actual_where = где if где is not None else (face if face is not None else where)
-        if op_id is None or actual_r is None:
-            raise ValueError("fillet() requires feature and radius")
+        if (op_id is None) == (edge_targets is None) or actual_r is None:
+            raise ValueError("fillet() requires radius and either feature or edge_targets")
         return self._добавить(
             {
                 "id": self._ид("fl"),
                 "op": "feature.fillet",
-                "edges": {"of": op_id, "where": actual_where},
+                "edges": {"of": op_id, "where": actual_where} if edge_targets is None else {"target_ids": list(edge_targets)},
                 "radius": float(actual_r),
             }
         )
@@ -1226,6 +1268,41 @@ class Assembly:
     add_part = add
     insert = add
     вставить = add
+
+    def mate_dependent(self, base: str, component: str) -> str:
+        """Keep a newly added component in its current position relative to the base."""
+        return self._добавить({
+            "id": self._ид("mate"),
+            "op": "assembly.mate_dependent",
+            "base": base,
+            "component": component,
+        })
+
+    def mate(
+        self,
+        kind: str,
+        first: tuple[str, str] | str,
+        second: tuple[str, str] | str,
+        *,
+        value: float | None = None,
+        alignment: str = "closest",
+    ) -> str:
+        """Use component datums or fresh planar face IDs from an assembly inspection."""
+        def encode(end):
+            if isinstance(end, str):
+                return end
+            component, datum = end
+            return {"component": component, "datum": datum}
+
+        return self._добавить({
+            "id": self._ид("mate"),
+            "op": "assembly.mate",
+            "kind": kind,
+            "first": encode(first),
+            "second": encode(second),
+            "value": value,
+            "alignment": alignment,
+        })
 
     def material(
         self,

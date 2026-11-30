@@ -7,7 +7,8 @@ EDITING_TOOLS_SCHEMA = [
             "Inspect an existing .m3d part or .a3d assembly without creating a replacement. "
             "With filename, open that file in Windows; otherwise inspect the active part. "
             "Returns measurements, the feature tree, and targets with discovered native editable parameters. "
-            "Use include_geometry for sketch dimensions and interfaces for additional operation interfaces. "
+            "Reports constraints_state on sketches and named dimension variables. Use include_geometry for individual sketch entities. "
+            "Set check_collisions to measure volume intersections between top-level assembly components. "
             "For corrections always inspect and edit the current document instead of constructing a new one."
         ),
         "inputSchema": {
@@ -18,7 +19,8 @@ EDITING_TOOLS_SCHEMA = [
                     "description": "Existing .m3d/.a3d filename in the Windows workspace, or an absolute Windows path. Empty: active model.",
                 },
                 "include_geometry": {"type": "boolean", "default": False, "description": "Include editable sketch geometry (circles, lines, arcs, rectangles, etc.)."},
-                "include_topology": {"type": "boolean", "default": False, "description": "Include face/edge targets (with edge endpoints) for selecting operation references such as fillet/chamfer BaseObjects."},
+                "include_topology": {"type": "boolean", "default": False, "description": "Include face/edge targets for operations such as fillets and assembly face mates."},
+                "check_collisions": {"type": "boolean", "default": False, "description": "Calculate intersections between top-level assembly components. Returns component pairs and intersecting volume in mm³."},
                 "interfaces": {"type": "array", "maxItems": 12, "items": {"type": "string"}, "description": "Optional API7 interface names for additional operation types; unsupported interfaces are ignored."},
             },
             "additionalProperties": False,
@@ -60,6 +62,8 @@ EDITING_TOOLS_SCHEMA = [
             "Apply a checked batch of native parameter changes to the EXISTING model or assembly. "
             "First inspect it; use target_id and exact parameter keys from targets. "
             "Supports operation parameters, sketch geometry, variables, exclusion, references and assembly component position/rotation. "
+            "Replace an external assembly component through the catalogued IPart7.FileName property and a Windows file of the same type. "
+            "Change IColorParam7.Color or IColorParam7.UseColor only on an explicit user request with allow_color_change=true. "
             "Rebuilds and verifies the whole result, restores prior values on rejection, never creates a replacement document or saves automatically."
         ),
         "inputSchema": {
@@ -76,6 +80,7 @@ EDITING_TOOLS_SCHEMA = [
                 "expected_volume": {"type": "number", "exclusiveMinimum": 0},
                 "expected_bodies": {"type": "integer", "minimum": 1},
                 "expected_parts": {"type": "integer", "minimum": 1},
+                "allow_color_change": {"type": "boolean", "default": False},
             },
             "required": ["changes", "expected_bbox"], "additionalProperties": False,
         },

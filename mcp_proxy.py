@@ -29,6 +29,8 @@ import urllib.request
 # The shared descriptors have no Pydantic/Windows dependencies.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "src"))
 from kompas_mcp.editing_tools import EDITING_TOOLS_SCHEMA
+from kompas_mcp.mesh_tools import MESH_TOOL
+from kompas_mcp.render_tools import RENDER_TOOL
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -123,7 +125,7 @@ TOOLS_SCHEMA = [
     },
     {
         "name": "kompas_run_script",
-        "description": "Execute the Part/Assembly DSL. For corrections or additions to an existing model, FIRST inspect it and use Part.current(target_id) or Assembly.current(target_id): operations are appended to the SAME document with checked rollback and no automatic save. Use ordinary Part/Assembly constructors only when asked to create a new model.",
+        "description": "Execute the Part/Assembly DSL. After inspecting topology, use Part.current with fillet(edge_targets=[...], radius=...) or sketch(face_target=..., origin=(x,y,z), angle=...) and extrude(...,mode='cut',direction='inward',to_face=...). For solid bodies use extrude(...,new_body=True) and boolean(base,[tool],operation=...). For controlled lofts use spline3d(points) and loft(...,guides=[curve],couplings=[...]). For defined sketches use rect(...,parameters=(width_name,height_name),expressions=(None,formula)), circle(...,parameter=diameter_name), and require_defined(sketch). Edit named dimensions with IVariable7.Value or IVariable7.Expression. For assembly mates use mate(kind,(base,'Z'),(lid,'Z')) for concentric, or use datum planes for coincident, distance (mm) and angle (degrees). Assembly.current also accepts inspected planar face IDs for those three mates. Use mate_dependent(base, added_component) to keep relative placement. For corrections or additions to an existing model, FIRST inspect it and use Part.current(target_id) or Assembly.current(target_id): operations are appended to the SAME document with checked rollback and no automatic save. Use ordinary Part/Assembly constructors only when asked to create a new model.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -164,6 +166,7 @@ TOOLS_SCHEMA = [
 
 
 TOOLS_SCHEMA.extend(EDITING_TOOLS_SCHEMA)
+TOOLS_SCHEMA.extend((RENDER_TOOL, MESH_TOOL))
 
 
 def rpc_request(req_obj: dict, connect_timeout: float = 2.5, call_timeout: float = 120.0) -> dict:

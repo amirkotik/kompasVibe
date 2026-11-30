@@ -20,4 +20,4 @@ if str(src_path) not in sys.path:
 from kompas_mcp.server import main
 
 if __name__ == "__main__":
-    main()
+    main(default_transport="sse" if getattr(sys, "frozen", False) else "stdio")
